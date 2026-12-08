@@ -33,10 +33,20 @@ func (p *Postgres) scanUser(ctx context.Context, row pgx.Row) (*model.User, erro
 	return &u, rows.Err()
 }
 
+// CreateUser inserts the user and its roles atomically (same contract as Memory).
 func (p *Postgres) CreateUser(ctx context.Context, u *model.User) error {
-	_, err := p.pool.Exec(ctx, `INSERT INTO users (id,email,name,password_hash,disabled,created_at) VALUES ($1,$2,$3,$4,$5,$6)`,
-		u.ID, u.Email, u.Name, u.PasswordHash, u.Disabled, u.CreatedAt)
-	return mapErr(err)
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO users (id,email,name,password_hash,disabled,created_at) VALUES ($1,$2,$3,$4,$5,$6)`,
+			u.ID, u.Email, u.Name, u.PasswordHash, u.Disabled, u.CreatedAt); err != nil {
+			return mapErr(err)
+		}
+		for _, r := range u.Roles {
+			if _, err := tx.Exec(ctx, `INSERT INTO user_roles (user_id, role) VALUES ($1,$2)`, u.ID, r); err != nil {
+				return mapErr(err)
+			}
+		}
+		return nil
+	})
 }
 
 func (p *Postgres) UpdateUser(ctx context.Context, u *model.User) error {
