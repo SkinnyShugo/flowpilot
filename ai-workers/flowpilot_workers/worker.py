@@ -32,7 +32,7 @@ RESULT_PREFIX, RESULT_TTL = "flowpilot:result:", 3600
 class JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         d = {"time": self.formatTime(record), "level": record.levelname.lower(), "msg": record.getMessage(), "logger": record.name}
-        for k in ("job_id", "job_type"):
+        for k in ("job_id", "job_type", "actor", "consumer"):
             if hasattr(record, k):
                 d[k] = getattr(record, k)
         return json.dumps(d)
@@ -104,7 +104,7 @@ def main() -> None:
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
-    log.info("worker started", extra={"job_type": consumer})
+    log.info("worker started", extra={"consumer": consumer})
     while not stop:
         try:
             resp = r.xreadgroup(GROUP, consumer, {stream: ">"}, count=1, block=5000)
