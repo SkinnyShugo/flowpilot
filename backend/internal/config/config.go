@@ -34,9 +34,11 @@ type Config struct {
 	JWTIssuer    string
 	JWTAudience  string
 	Tenant       string
-	DevAuth      bool
-	AITimeout    time.Duration
-	WorkDir      string
+	// WorkersJSON: scoped worker identities {"id":{"tenant":..,"jobTypes":[..]}}.
+	WorkersJSON string
+	DevAuth     bool
+	AITimeout   time.Duration
+	WorkDir     string
 
 	SentryBaseURL       string
 	SentryToken         string
@@ -123,6 +125,7 @@ func Load() (*Config, error) {
 		}
 	}
 	c.DevAuth, _ = strconv.ParseBool(os.Getenv("FLOWPILOT_DEV_AUTH"))
+	c.WorkersJSON = os.Getenv("FLOWPILOT_WORKERS")
 	if c.AITimeout, err = time.ParseDuration(env("AI_JOB_TIMEOUT", "5m")); err != nil {
 		return nil, fmt.Errorf("AI_JOB_TIMEOUT: %w", err)
 	}
@@ -155,6 +158,9 @@ func (c *Config) validate() error {
 		}
 		if c.RedisURL == "" {
 			errs = append(errs, errors.New("REDIS_URL is required in production"))
+		}
+		if c.WorkersJSON == "" {
+			errs = append(errs, errors.New("FLOWPILOT_WORKERS (scoped worker identities) is required in production"))
 		}
 		if c.SandboxMode != "docker" {
 			errs = append(errs, errors.New("SANDBOX_MODE must be docker in production"))

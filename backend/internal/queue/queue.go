@@ -46,7 +46,20 @@ type Job struct {
 	// Actor is who initiated the run ("user:<id>" | "system:<component>"), for audit.
 	Actor     string    `json:"actor,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
+	// Tenant selects the tenant's stream; only that tenant's workers lease it.
+	Tenant string `json:"tenant,omitempty"`
 }
+
+// WorkerScope is one scoped worker identity: bound to a tenant and a
+// job-type allow-list. It can never approve, publish or read the API.
+type WorkerScope struct {
+	Tenant   string   `json:"tenant"`
+	JobTypes []string `json:"jobTypes"`
+}
+
+// ErrWorkerScope is returned when a result comes from an unknown worker or one
+// outside the job's tenant / job type.
+var ErrWorkerScope = errors.New("result from a worker outside its scope")
 
 // ErrJobType is returned for job types outside AllowedJobTypes.
 var ErrJobType = errors.New("job type not allowed")
@@ -62,6 +75,8 @@ type Result struct {
 	Output map[string]any `json:"output,omitempty"`
 	Sealed string         `json:"sealed_output,omitempty"` // AAD "result:<job_id>"
 	Error  string         `json:"error,omitempty"`
+	// WorkerID must equal the signing key id when scoped workers are configured.
+	WorkerID string `json:"worker_id,omitempty"`
 }
 
 // Queue enqueues jobs and waits for results.

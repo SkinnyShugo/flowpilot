@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -25,12 +27,27 @@ const (
 // Redis implements Queue with Redis Streams (jobs) and per-job lists
 // (results). Every message in both directions is HMAC-signed.
 type Redis struct {
-	rdb  *redis.Client
-	auth *secrets.JobAuth
+	rdb    *redis.Client
+	auth   *secrets.JobAuth
+	master []byte
+	tenant string
+	// workers, when non-empty, enables scoped worker identities: results
+	// must be signed with the named worker's derived key, and that worker
+	// must belong to the job's tenant and allow the job's type.
+	workers map[string]WorkerScope
+	pending sync.Map // job id -> Job (type, tenant) awaiting a result
 }
 
-// NewRedis connects to Redis. url is e.g. redis://:password@redis:6379/0.
+// StreamFor is the per-tenant job stream (per-tenant leasing).
+func StreamFor(tenant string) string { return StreamJobs + ":" + tenant }
+
+// NewRedis connects to Redis in legacy shared-key mode (tenant "default").
 func NewRedis(ctx context.Context, url string, hmacKey []byte) (*Redis, error) {
+	return NewRedisScoped(ctx, url, hmacKey, "default", nil)
+}
+
+// NewRedisScoped connects to Redis with a default tenant and scoped workers.
+func NewRedisScoped(ctx context.Context, url string, hmacKey []byte, tenant string, workers map[string]WorkerScope) (*Redis, error) {
 	opt, err := redis.ParseURL(url)
 	if err != nil {
 		return nil, fmt.Errorf("parse REDIS_URL: %w", err)
@@ -39,14 +56,19 @@ func NewRedis(ctx context.Context, url string, hmacKey []byte) (*Redis, error) {
 	if err := rdb.Ping(ctx).Err(); err != nil {
 		return nil, fmt.Errorf("ping redis: %w", err)
 	}
-	q := &Redis{rdb: rdb}
+	q := &Redis{rdb: rdb, master: hmacKey, tenant: tenant, workers: workers}
 	q.auth, err = secrets.NewJobAuth(hmacKey, q)
 	if err != nil {
 		return nil, err
 	}
-	// Create the consumer group up front (idempotent).
-	if err := rdb.XGroupCreateMkStream(ctx, StreamJobs, ConsumerGroup, "0").Err(); err != nil && !isBusyGroup(err) {
-		return nil, err
+	tenants := map[string]bool{tenant: true}
+	for _, w := range workers {
+		tenants[w.Tenant] = true
+	}
+	for t := range tenants { // consumer groups up front (idempotent)
+		if err := rdb.XGroupCreateMkStream(ctx, StreamFor(t), ConsumerGroup, "0").Err(); err != nil && !isBusyGroup(err) {
+			return nil, err
+		}
 	}
 	return q, nil
 }
@@ -70,6 +92,9 @@ func (q *Redis) Enqueue(ctx context.Context, job Job) error {
 	if !AllowedJobTypes[job.Type] {
 		return ErrJobType
 	}
+	if job.Tenant == "" {
+		job.Tenant = q.tenant
+	}
 	payload, err := json.Marshal(job)
 	if err != nil {
 		return err
@@ -79,12 +104,16 @@ func (q *Redis) Enqueue(ctx context.Context, job Job) error {
 		return err
 	}
 	raw, _ := json.Marshal(msg)
-	return q.rdb.XAdd(ctx, &redis.XAddArgs{Stream: StreamJobs, MaxLen: streamMaxLen, Approx: true,
+	q.pending.Store(job.ID, job)
+	return q.rdb.XAdd(ctx, &redis.XAddArgs{Stream: StreamFor(job.Tenant), MaxLen: streamMaxLen, Approx: true,
 		Values: map[string]any{"msg": string(raw)}}).Err()
 }
 
 // AwaitResult blocks on the job's result list and verifies the worker's signature.
 func (q *Redis) AwaitResult(ctx context.Context, jobID string, timeout time.Duration) (*Result, error) {
+	v, _ := q.pending.Load(jobID)
+	job, _ := v.(Job)
+	defer q.pending.Delete(jobID) // one await per job (aijobs.Dispatch)
 	vals, err := q.rdb.BLPop(ctx, timeout, resultPrefix+jobID).Result()
 	if errors.Is(err, redis.Nil) {
 		return nil, ErrTimeout
@@ -96,7 +125,21 @@ func (q *Redis) AwaitResult(ctx context.Context, jobID string, timeout time.Dura
 	if err := json.Unmarshal([]byte(vals[1]), &msg); err != nil {
 		return nil, fmt.Errorf("malformed result: %w", err)
 	}
-	payload, err := q.auth.Verify(ctx, msg)
+	return q.verifyResult(ctx, msg, jobID, job)
+}
+
+func (q *Redis) verifyResult(ctx context.Context, msg secrets.SignedMessage, jobID string, job Job) (*Result, error) {
+	var payload []byte
+	var err error
+	if len(q.workers) == 0 {
+		payload, err = q.auth.Verify(ctx, msg) // legacy shared key
+	} else {
+		scope, ok := q.workers[msg.KeyID]
+		if !ok || job.ID == "" || scope.Tenant != job.Tenant || !slices.Contains(scope.JobTypes, job.Type) {
+			return nil, ErrWorkerScope
+		}
+		payload, err = q.auth.VerifyWith(ctx, msg, secrets.WorkerKey(q.master, scope.Tenant, msg.KeyID))
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -106,6 +149,9 @@ func (q *Redis) AwaitResult(ctx context.Context, jobID string, timeout time.Dura
 	}
 	if res.JobID != jobID {
 		return nil, fmt.Errorf("result job id mismatch")
+	}
+	if len(q.workers) > 0 && res.WorkerID != msg.KeyID {
+		return nil, ErrWorkerScope
 	}
 	return &res, nil
 }

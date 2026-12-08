@@ -3,6 +3,8 @@
 //	fpctl keygen               print fresh FLOWPILOT_* secrets for .env
 //	fpctl password             print a random password for the bootstrap admin file
 //	fpctl pubkey               print the workflow-signing public key
+//	fpctl worker-key ID TENANT print FLOWPILOT_WORKER_KEY for one scoped worker
+//	                           (reads FLOWPILOT_JOB_HMAC_KEY; give the output ONLY to that worker)
 package main
 
 import (
@@ -41,6 +43,18 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println(s.PublicKey())
+	case "worker-key":
+		if len(os.Args) != 4 {
+			fmt.Fprintln(os.Stderr, "usage: fpctl worker-key WORKER_ID TENANT")
+			os.Exit(2)
+		}
+		master, err := base64.StdEncoding.DecodeString(os.Getenv("FLOWPILOT_JOB_HMAC_KEY"))
+		if err != nil || len(master) < 32 {
+			fmt.Fprintln(os.Stderr, "FLOWPILOT_JOB_HMAC_KEY must be set (base64, >= 32 bytes)")
+			os.Exit(1)
+		}
+		fmt.Printf("FLOWPILOT_WORKER_ID=%s\nFLOWPILOT_TENANT=%s\nFLOWPILOT_WORKER_KEY=%s\n", os.Args[2], os.Args[3],
+			base64.StdEncoding.EncodeToString(secrets.WorkerKey(master, os.Args[3], os.Args[2])))
 	default:
 		fmt.Fprintln(os.Stderr, "unknown command")
 		os.Exit(2)

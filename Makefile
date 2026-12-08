@@ -1,10 +1,13 @@
-.PHONY: help keygen admin-password dev-api dev-worker dev-web test test-go test-py test-web build lint security up down
+.PHONY: help keygen worker-key admin-password dev-api dev-worker dev-web test test-go test-py test-web build lint security up down
 
 help:
 	@grep -E '^[a-z-]+:' Makefile | cut -d: -f1
 
 keygen:            ## print fresh secrets for .env (never commit them)
 	cd backend && go run ./cmd/fpctl keygen
+
+worker-key:        ## print FLOWPILOT_WORKER_* for one scoped worker: make worker-key ID=worker-1 TENANT=default (needs FLOWPILOT_JOB_HMAC_KEY in env)
+	cd backend && go run ./cmd/fpctl worker-key $(ID) $(or $(TENANT),default)
 
 admin-password:    ## write a random bootstrap admin password to ./secrets/admin_password (chmod 600)
 	@mkdir -p secrets && umask 077 && cd backend && go run ./cmd/fpctl password > ../secrets/admin_password && echo "wrote secrets/admin_password"

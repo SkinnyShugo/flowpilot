@@ -37,6 +37,9 @@ type SignedMessage struct {
 	Timestamp string `json:"ts"`
 	Nonce     string `json:"nonce"`
 	Signature string `json:"sig"`
+	// KeyID names the per-worker key that signed a RESULT (scoped worker
+	// identities). Empty for API-signed jobs and legacy shared-key results.
+	KeyID string `json:"kid,omitempty"`
 }
 
 // NonceStore remembers nonces for replay protection.
@@ -63,8 +66,10 @@ func NewJobAuth(key []byte, nonces NonceStore) (*JobAuth, error) {
 	return &JobAuth{key: key, nonces: nonces, now: time.Now}, nil
 }
 
-func (j *JobAuth) mac(ts, nonce, payload string) string {
-	m := hmac.New(sha256.New, j.key)
+func (j *JobAuth) mac(ts, nonce, payload string) string { return macWith(j.key, ts, nonce, payload) }
+
+func macWith(key []byte, ts, nonce, payload string) string {
+	m := hmac.New(sha256.New, key)
 	fmt.Fprintf(m, "fp-job:v1\n%s\n%s\n%s", ts, nonce, payload)
 	return hex.EncodeToString(m.Sum(nil))
 }
@@ -82,7 +87,12 @@ func (j *JobAuth) Sign(payload []byte) (SignedMessage, error) {
 
 // Verify checks signature (constant time), freshness, then replay.
 func (j *JobAuth) Verify(ctx context.Context, m SignedMessage) ([]byte, error) {
-	want := j.mac(m.Timestamp, m.Nonce, m.Payload)
+	return j.VerifyWith(ctx, m, j.key)
+}
+
+// VerifyWith is Verify with an explicit key (a worker's scoped key).
+func (j *JobAuth) VerifyWith(ctx context.Context, m SignedMessage, key []byte) ([]byte, error) {
+	want := macWith(key, m.Timestamp, m.Nonce, m.Payload)
 	if !hmac.Equal([]byte(want), []byte(m.Signature)) {
 		return nil, ErrJobSignature
 	}
@@ -138,4 +148,14 @@ func (m *MemoryNonces) Remember(_ context.Context, nonce string, ttl time.Durati
 	}
 	m.seen[nonce] = now.Add(ttl)
 	return true, nil
+}
+
+// WorkerKey derives the result-signing key of one scoped worker identity.
+// The API holds only the master job key; each worker is given ONLY its own
+// derived key (fpctl worker-key), so a worker cannot sign results as another
+// worker or for another tenant.
+func WorkerKey(master []byte, tenant, workerID string) []byte {
+	m := hmac.New(sha256.New, master)
+	fmt.Fprintf(m, "flowpilot:worker-key:v1\n%s\n%s", tenant, workerID)
+	return m.Sum(nil)
 }

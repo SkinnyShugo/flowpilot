@@ -3,6 +3,7 @@ package secrets
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -177,5 +178,21 @@ func TestEnvelopeTamperWrongKeyAndNonceUniqueness(t *testing.T) {
 	}
 	if _, err := kr.Decrypt("garbage", "ctx"); err == nil {
 		t.Fatal("garbage must fail")
+	}
+}
+
+// TestWorkerKeyVector pins the derivation shared with the Python worker
+// (ai-workers/tests/test_worker_scope.py).
+func TestWorkerKeyVector(t *testing.T) {
+	master := make([]byte, 32)
+	for i := range master {
+		master[i] = byte(i)
+	}
+	want := "5340bdb4fc263341f230f973ade0d1f15731f43ff45f1bb1f489a77d80b2990d"
+	if got := hex.EncodeToString(WorkerKey(master, "acme", "w1")); got != want {
+		t.Fatalf("WorkerKey = %s", got)
+	}
+	if hex.EncodeToString(WorkerKey(master, "globex", "w1")) == want {
+		t.Fatal("tenant must be part of the derivation")
 	}
 }

@@ -75,7 +75,15 @@ func run() error {
 	var q queue.Queue
 	var nonces secrets.NonceStore = secrets.NewMemoryNonces()
 	if cfg.RedisURL != "" {
-		rq, err := queue.NewRedis(ctx, cfg.RedisURL, cfg.JobHMACKey)
+		var workers map[string]queue.WorkerScope
+		if cfg.WorkersJSON != "" {
+			if err := json.Unmarshal([]byte(cfg.WorkersJSON), &workers); err != nil {
+				return errors.New(`FLOWPILOT_WORKERS must be JSON {"worker-id": {"tenant": "default", "jobTypes": ["ai.complete"]}}`)
+			}
+		} else {
+			log.Warn("FLOWPILOT_WORKERS not set: workers share one result key (dev only); configure scoped worker identities")
+		}
+		rq, err := queue.NewRedisScoped(ctx, cfg.RedisURL, cfg.JobHMACKey, cfg.Tenant, workers)
 		if err != nil {
 			return err
 		}
