@@ -1,6 +1,6 @@
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import { useMemo, useState } from 'react'
-import { BarChart3, Bug, Code2, Database, Home, KeyRound, Moon, Plus, Search, ShieldCheck, Sun, Workflow as WorkflowIcon, ScrollText } from 'lucide-react'
+import { BarChart3, Bug, Code2, Database, Home, KeyRound, Moon, Plus, Search, ShieldCheck, Sun, Users as UsersIcon, Workflow as WorkflowIcon, ScrollText } from 'lucide-react'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -8,6 +8,7 @@ import { useTheme } from '@/lib/theme'
 import { useAsync } from '@/lib/useAsync'
 import { api } from '@/lib/api'
 import { UserMenu } from './UserMenu'
+import { useAuth } from '@/lib/auth'
 
 const NAV = [
   { to: '/', label: 'Home', icon: Home, end: true },
@@ -18,12 +19,14 @@ const NAV = [
   { to: '/approvals', label: 'Approvals', icon: ShieldCheck },
   { to: '/logs', label: 'Log Grid', icon: ScrollText },
   { to: '/code', label: 'Coding', icon: Code2 },
+  { to: '/users', label: 'Users & roles', icon: UsersIcon, perm: 'users:manage' as const },
 ]
 
 const DOTS = ['bg-orange-500', 'bg-violet-500', 'bg-emerald-500', 'bg-sky-500', 'bg-rose-500']
 
 export function AppShell() {
   const { theme, toggle } = useTheme()
+  const { can } = useAuth()
   const [q, setQ] = useState('')
   const nav = useNavigate()
   const { data: workflows } = useAsync(() => api.workflows().catch(() => []), [])
@@ -44,7 +47,7 @@ export function AppShell() {
         </div>
         <p className="text-muted-foreground px-5 pt-5 pb-2 text-xs font-medium uppercase tracking-wide">Overview</p>
         <nav className="flex flex-col gap-0.5 px-3">
-          {NAV.map(({ to, label, icon: Icon, end, hint }) => (
+          {NAV.filter((n) => !('perm' in n) || !n.perm || can(n.perm)).map(({ to, label, icon: Icon, end, hint }) => (
             <NavLink key={to} to={to} end={end} title={hint}
               className={({ isActive }) => cn('flex items-center gap-3 rounded-xl px-3 py-2 text-sm transition-colors',
                 isActive ? 'bg-orange-50 font-medium text-orange-700 dark:bg-orange-950/40 dark:text-orange-300' : 'text-muted-foreground hover:bg-muted hover:text-foreground')}>

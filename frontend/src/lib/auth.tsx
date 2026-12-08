@@ -65,6 +65,13 @@ export function useCan(p: Permission): boolean {
   return useAuth().can(p)
 }
 
+/** Route guard for permission-gated pages (UX only; the API enforces). */
+export function RequirePermission({ perm, children }: { perm: Permission; children: ReactNode }) {
+  const { can } = useAuth()
+  if (!can(perm)) return <div className="p-8"><h1 className="text-xl font-semibold">Not allowed</h1><p className="text-muted-foreground text-sm">This page requires <code>{perm}</code>.</p></div>
+  return <>{children}</>
+}
+
 export function RequireAuth({ children }: { children: ReactNode }) {
   const { user, ready } = useAuth()
   const loc = useLocation()

@@ -61,3 +61,14 @@ export interface Issue {
 }
 export interface Template { id: string; name: string; description: string; definition: Definition }
 export interface AuditEntry { id: number; time: string; actorKind: 'human' | 'system'; actorId: string; action: string; resource: string; runId?: string; details?: Record<string, unknown> }
+
+export interface User {
+  id: string
+  email: string
+  name: string
+  roles: string[]
+  disabled: boolean
+  lockedUntil?: string
+  createdAt: string
+  lastLoginAt?: string
+}

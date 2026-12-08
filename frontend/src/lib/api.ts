@@ -1,4 +1,4 @@
-import type { Approval, AuditEntry, Definition, Issue, LogEntry, Provider, Run, Stats, Template, Workflow } from './types'
+import type { User, Approval, AuditEntry, Definition, Issue, LogEntry, Provider, Run, Stats, Template, Workflow } from './types'
 
 // Same-origin by default (Vite dev proxy / reverse proxy in production).
 const BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? ''
@@ -116,5 +116,8 @@ export const api = {
   createProvider: (b: { name: string; kind: string; baseUrl?: string; defaultModel: string; apiKey?: string }) => req<Provider>('POST', '/api/v1/providers', b),
   deleteProvider: (id: string) => req<void>('DELETE', `/api/v1/providers/${encodeURIComponent(id)}`),
   testProvider: (id: string) => req<{ ok: boolean; error?: string; result?: unknown }>('POST', `/api/v1/providers/${encodeURIComponent(id)}/test`),
+  users: () => req<User[]>('GET', '/api/v1/users'),
+  createUser: (b: { email: string; name: string; password: string; roles: string[] }) => req<User>('POST', '/api/v1/users', b),
+  updateUser: (id: string, b: { roles?: string[]; disabled?: boolean; unlock?: boolean }) => req<User>('PATCH', `/api/v1/users/${encodeURIComponent(id)}`, b),
   issues: (org: string, project: string) => req<Issue[]>('GET', `/api/v1/issues?org=${encodeURIComponent(org)}&project=${encodeURIComponent(project)}`),
 }
