@@ -232,7 +232,8 @@ the approver's credentials.
 | `vitest` / `tsc` | 33 passed / clean |
 | `npm audit` | clean after `dompurify` override (was 1 high, 1 moderate) |
 | `gitleaks git` (full history) | no leaks found; every commit is also scanned staged before commit |
-| Live E2E (Postgres 17 + Redis + API + scoped worker + fake LLM, real login, no dev auth) | 27/27 checks pass: login/lockout/CSRF refresh rotation, RBAC 403s, provider test and AI nodes via the worker, publish, SoD (initiator cannot approve), second approver approves, 409 on deleting a workflow with runs, audit, logout. Worker key, job key and JWT secret absent from API and worker logs |
+| Live E2E (Postgres 17 + Redis + API + scoped worker + fake LLM, real login, no dev auth) | all 26 checks pass (re-run after the LangChain change; an earlier note said 27, which miscounted): login/lockout/CSRF refresh rotation, RBAC 403s, provider test and AI nodes via the worker, publish, SoD (initiator cannot approve), second approver approves, 409 on deleting a workflow with runs, audit, logout. Worker key, job key and JWT secret absent from API and worker logs |
+| Live LangChain E2E (same rig, worker with the extra and `FLOWPILOT_LANGCHAIN_ENABLED=1`) | 10/10: status before toggle, audited toggle, provider test through a real `ChatOpenAI` → OpenAI-compatible stub, unknown engine refused at publish (422), LangChain run succeeds, toggle off → run fails with a clear message. **Found + fixed:** Postgres stored nil provider options as JSON `null`, so the toggle was silently lost (`TestStoreContractSetProviderOption` regression) |
 
 **Build fix found during the clean-clone check:** a `secrets/` ignore pattern
 had silently excluded `backend/internal/secrets` from git, so the public `main`

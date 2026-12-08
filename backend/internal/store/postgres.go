@@ -69,6 +69,14 @@ func js(v any) []byte {
 	return b
 }
 
+// jsObject encodes a map, storing {} rather than JSON null for a nil map.
+func jsObject(m map[string]any) []byte {
+	if m == nil {
+		return []byte("{}")
+	}
+	return js(m)
+}
+
 func (p *Postgres) Ping(ctx context.Context) error { return p.pool.Ping(ctx) }
 func (p *Postgres) Close()                         { p.pool.Close() }
 
@@ -295,7 +303,7 @@ func (p *Postgres) ListApprovals(ctx context.Context, status model.ApprovalStatu
 
 func (p *Postgres) CreateProvider(ctx context.Context, pr *model.Provider) error {
 	_, err := p.pool.Exec(ctx, `INSERT INTO providers (id,name,kind,base_url,default_model,key_hint,options,encrypted_key,created_at,updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, pr.ID, pr.Name, pr.Kind, pr.BaseURL, pr.DefaultModel, pr.KeyHint, js(pr.Options), pr.EncryptedKey, pr.CreatedAt, pr.UpdatedAt)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, pr.ID, pr.Name, pr.Kind, pr.BaseURL, pr.DefaultModel, pr.KeyHint, jsObject(pr.Options), pr.EncryptedKey, pr.CreatedAt, pr.UpdatedAt)
 	return mapErr(err)
 }
 
@@ -332,7 +340,9 @@ func (p *Postgres) ListProviders(ctx context.Context) ([]model.Provider, error) 
 }
 
 func (p *Postgres) SetProviderOption(ctx context.Context, id, key string, value any) error {
-	ct, err := p.pool.Exec(ctx, `UPDATE providers SET options = options || jsonb_build_object($2::text, $3::jsonb), updated_at = now() WHERE id=$1`,
+	// Rows created with nil Options hold JSON null; null || object would yield an array.
+	ct, err := p.pool.Exec(ctx, `UPDATE providers SET options = (CASE WHEN jsonb_typeof(options) = 'object' THEN options ELSE '{}'::jsonb END)
+		|| jsonb_build_object($2::text, $3::jsonb), updated_at = now() WHERE id=$1`,
 		id, key, js(value))
 	if err != nil {
 		return mapErr(err)

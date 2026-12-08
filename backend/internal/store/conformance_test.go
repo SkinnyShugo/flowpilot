@@ -119,6 +119,20 @@ func TestStoreContractSetProviderOption(t *testing.T) {
 				t.Fatalf("unknown id: %v", err)
 			}
 			_ = st.DeleteProvider(ctx, id)
+
+			// Regression (found by the live E2E): a provider created with nil
+			// Options was stored as JSON null in Postgres and the toggle was lost.
+			id2 := uuid.NewString()
+			if err := st.CreateProvider(ctx, &model.Provider{ID: id2, Name: "q-" + id2[:8], Kind: "ollama", DefaultModel: "m", CreatedAt: now, UpdatedAt: now}); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.SetProviderOption(ctx, id2, "langchain", true); err != nil {
+				t.Fatal(err)
+			}
+			if p, _ := st.GetProvider(ctx, id2); p == nil || p.Options["langchain"] != true {
+				t.Fatalf("nil options: toggle lost: %+v", p)
+			}
+			_ = st.DeleteProvider(ctx, id2)
 		})
 	}
 }
