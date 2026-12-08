@@ -1,11 +1,17 @@
 package secrets
 
 import (
+	"context"
 	"crypto/ed25519"
+	"crypto/sha512"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
+
+	"github.com/SkinnyShugo/flowpilot/backend/internal/kms"
 
 	"github.com/SkinnyShugo/flowpilot/backend/internal/model"
 )
@@ -18,38 +24,30 @@ var ErrBadSignature = errors.New("invalid or missing workflow signature")
 // starts and before every resume, so a definition edited directly in the
 // database (or injected via a compromised replica) will not execute.
 type WorkflowSigner struct {
-	keyID   string
-	private ed25519.PrivateKey
-	trusted map[string]ed25519.PublicKey // keyID -> public key (rotation)
+	s kms.Signer
 }
 
-// NewWorkflowSigner builds a signer from a base64 32-byte Ed25519 seed.
-// Extra trusted public keys (keyID -> base64 pubkey) allow rotation.
-// Generate a seed with: openssl rand -base64 32
+// NewWorkflowSigner builds a local (development) signer from a base64
+// 32-byte Ed25519 seed. Extra trusted public keys (keyID -> base64 pubkey)
+// allow rotation. Generate a seed with: openssl rand -base64 32
 func NewWorkflowSigner(keyID, seedB64 string, extraTrusted map[string]string) (*WorkflowSigner, error) {
-	seed, err := base64.StdEncoding.DecodeString(seedB64)
-	if err != nil || len(seed) != ed25519.SeedSize {
-		return nil, fmt.Errorf("FLOWPILOT_SIGNING_KEY must be a base64 %d-byte Ed25519 seed", ed25519.SeedSize)
+	ls, err := kms.NewLocalSigner(keyID, seedB64, extraTrusted)
+	if err != nil {
+		return nil, fmt.Errorf("FLOWPILOT_SIGNING_KEY: %w", err)
 	}
-	if keyID == "" {
-		keyID = "default"
-	}
-	priv := ed25519.NewKeyFromSeed(seed)
-	s := &WorkflowSigner{keyID: keyID, private: priv, trusted: map[string]ed25519.PublicKey{keyID: priv.Public().(ed25519.PublicKey)}}
-	for kid, pub := range extraTrusted {
-		b, err := base64.StdEncoding.DecodeString(pub)
-		if err != nil || len(b) != ed25519.PublicKeySize {
-			return nil, fmt.Errorf("trusted key %q is not a base64 Ed25519 public key", kid)
-		}
-		s.trusted[kid] = b
-	}
-	return s, nil
+	return &WorkflowSigner{s: ls}, nil
 }
+
+// NewWorkflowSignerFrom uses any key provider (local, Vault Transit, AWS KMS).
+func NewWorkflowSignerFrom(s kms.Signer) *WorkflowSigner { return &WorkflowSigner{s: s} }
 
 // PublicKey returns the active base64 public key (safe to publish).
 func (s *WorkflowSigner) PublicKey() string {
-	return base64.StdEncoding.EncodeToString(s.private.Public().(ed25519.PublicKey))
+	return base64.StdEncoding.EncodeToString(s.s.Public())
 }
+
+// KeyID is the active signing key id.
+func (s *WorkflowSigner) KeyID() string { return s.s.KeyID() }
 
 // Canonical returns the bytes that are signed. encoding/json emits struct
 // fields in declaration order and map keys sorted, so this is stable.
@@ -75,30 +73,51 @@ func message(wf *model.Workflow) ([]byte, error) {
 	return append(msg, c...), nil
 }
 
-// SignWorkflow sets wf.Signature and wf.SigningKeyID.
+// digestMessage is the v3 signing input: a short, domain-separated digest of
+// the v2 message, so remote signers (AWS KMS: <= 4096 bytes) work for any
+// definition size.
+func digestMessage(v2 []byte) []byte {
+	d := sha512.Sum512(v2)
+	return []byte("flowpilot-workflow:v3:" + hex.EncodeToString(d[:]))
+}
+
+const sigV3 = "v3:"
+
+// SignWorkflow sets wf.Signature ("v3:" + base64) and wf.SigningKeyID.
 func (s *WorkflowSigner) SignWorkflow(wf *model.Workflow) error {
 	msg, err := message(wf)
 	if err != nil {
 		return err
 	}
-	wf.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(s.private, msg))
-	wf.SigningKeyID = s.keyID
+	ctx, cancel := context.WithTimeout(context.Background(), kmsTimeout)
+	defer cancel()
+	sig, err := s.s.Sign(ctx, digestMessage(msg))
+	if err != nil {
+		return fmt.Errorf("sign workflow: %w", err)
+	}
+	wf.Signature = sigV3 + base64.StdEncoding.EncodeToString(sig)
+	wf.SigningKeyID = s.s.KeyID()
 	return nil
 }
 
-// VerifyWorkflow implements engine.WorkflowVerifier.
+// VerifyWorkflow implements engine.WorkflowVerifier. It accepts v3 (digest)
+// signatures and legacy v2 signatures over the full message.
 func (s *WorkflowSigner) VerifyWorkflow(wf *model.Workflow) error {
-	pub, ok := s.trusted[wf.SigningKeyID]
+	pub, ok := s.s.Trusted()[wf.SigningKeyID]
 	if !ok || wf.Signature == "" {
 		return ErrBadSignature
 	}
-	sig, err := base64.StdEncoding.DecodeString(wf.Signature)
+	raw, v3 := strings.CutPrefix(wf.Signature, sigV3)
+	sig, err := base64.StdEncoding.DecodeString(raw)
 	if err != nil {
 		return ErrBadSignature
 	}
 	msg, err := message(wf)
 	if err != nil {
 		return err
+	}
+	if v3 {
+		msg = digestMessage(msg)
 	}
 	if !ed25519.Verify(pub, msg, sig) {
 		return ErrBadSignature

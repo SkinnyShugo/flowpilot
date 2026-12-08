@@ -41,16 +41,25 @@ default bug.
 ## The code, walked through
 
 <!-- excerpt path="ai-workers/flowpilot_workers/crypto.py" from="    def encrypt(self, plaintext: bytes, aad: str) -> str:" to="^        return PREFIX" -->
-`ai-workers/flowpilot_workers/crypto.py` lines 72–80
+`ai-workers/flowpilot_workers/crypto.py` lines 86–103
 
 ```python
     def encrypt(self, plaintext: bytes, aad: str) -> str:
         dek = AESGCM.generate_key(bit_length=256)
         n = os.urandom(12)
         ct = AESGCM(dek).encrypt(n, plaintext, aad.encode())
-        wn = os.urandom(12)
-        wk = AESGCM(self.keys[self.active]).encrypt(wn, dek, f"fp-dek:{self.active}:{aad}".encode())
-        env = {"kid": self.active, "wn": _b64(wn), "wk": _b64(wk), "n": _b64(n), "ct": _b64(ct)}
+        label = f"fp-dek:{self.active}:{aad}".encode()
+        r = self.remote.get(self.active)
+        if r is not None:
+            try:
+                wk = r.wrap(dek, label)
+            except KMSError:
+                raise CryptoError("encryption failed") from None
+            env = {"kid": self.active, "wk": _b64(wk), "n": _b64(n), "ct": _b64(ct)}
+        else:
+            wn = os.urandom(12)
+            wk = AESGCM(self.keys[self.active]).encrypt(wn, dek, label)
+            env = {"kid": self.active, "wn": _b64(wn), "wk": _b64(wk), "n": _b64(n), "ct": _b64(ct)}
         raw = json.dumps(env, separators=(",", ":")).encode()
         return PREFIX + base64.urlsafe_b64encode(raw).decode().rstrip("=")
 ```
@@ -64,7 +73,7 @@ default bug.
 4. Compact JSON → base64url → `fpenc:v1:` prefix (versioned format).
 
 <!-- excerpt path="ai-workers/flowpilot_workers/crypto.py" from="    def decrypt(self, envelope: str, aad: str) -> bytes:" to="^            raise CryptoError\(\"decryption failed\"\)" -->
-`ai-workers/flowpilot_workers/crypto.py` lines 82–97
+`ai-workers/flowpilot_workers/crypto.py` lines 105–130
 
 ```python
     def decrypt(self, envelope: str, aad: str) -> bytes:
@@ -74,10 +83,20 @@ default bug.
         try:
             raw = base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))
             env = json.loads(raw)
+            label = f"fp-dek:{env['kid']}:{aad}".encode()
+            r = self.remote.get(env["kid"])
+            if r is not None:
+                try:
+                    dek = r.unwrap(_unb64(env["wk"]), label)
+                except KMSError:
+                    raise CryptoError("decryption failed") from None
+                if len(dek) != 32:
+                    raise CryptoError("decryption failed")
+                return AESGCM(dek).decrypt(_unb64(env["n"]), _unb64(env["ct"]), aad.encode())
             key = self.keys.get(env["kid"])
             if key is None:
                 raise CryptoError("unknown key id")
-            dek = AESGCM(key).decrypt(_unb64(env["wn"]), _unb64(env["wk"]), f"fp-dek:{env['kid']}:{aad}".encode())
+            dek = AESGCM(key).decrypt(_unb64(env["wn"]), _unb64(env["wk"]), label)
             return AESGCM(dek).decrypt(_unb64(env["n"]), _unb64(env["ct"]), aad.encode())
         except CryptoError:
             raise
@@ -90,12 +109,15 @@ The `kid` selects the master key, so old envelopes keep working after you add
 `k2` and switch `FLOWPILOT_ACTIVE_KEY_ID`. Every failure becomes the same
 generic `CryptoError` (no oracle about *which* step failed), `from None`.
 
-<!-- excerpt path="ai-workers/flowpilot_workers/crypto.py" from="    def parse(cls, spec: str, active: str)" to="^        return kr" -->
-`ai-workers/flowpilot_workers/crypto.py` lines 42–61
+<!-- excerpt path="ai-workers/flowpilot_workers/crypto.py" from="    def parse(cls, spec: str, active: str" to="^        return kr" -->
+`ai-workers/flowpilot_workers/crypto.py` lines 47–71
 
 ```python
-    def parse(cls, spec: str, active: str) -> "Keyring":
+    def parse(cls, spec: str, active: str, remote: Optional[KEK] = None) -> "Keyring":
         kr = cls(active=active)
+        if remote is not None:
+            kr.remote[remote.id] = remote
+            kr.active = remote.id
         for part in (p.strip() for p in spec.split(",")):
             if not part:
                 continue
@@ -109,6 +131,8 @@ generic `CryptoError` (no oracle about *which* step failed), `from None`.
             if len(key) != 32:
                 raise CryptoError(f"master key {kid!r} must be 32 bytes")
             kr.keys[kid] = key
+        if remote is not None:
+            return kr
         if not kr.keys:
             raise CryptoError("no master keys configured")
         if active not in kr.keys:

@@ -446,7 +446,7 @@ than "the graph contains a test node somewhere".
 ### Signing what matters
 
 <!-- excerpt path="backend/internal/secrets/signing.go" from="func message(wf *model.Workflow)" to="^}" -->
-`backend/internal/secrets/signing.go` lines 60–76
+`backend/internal/secrets/signing.go` lines 58–74
 
 ```go
 func message(wf *model.Workflow) ([]byte, error) {
@@ -470,21 +470,25 @@ func message(wf *model.Workflow) ([]byte, error) {
 <!-- /excerpt -->
 
 <!-- excerpt path="backend/internal/secrets/signing.go" from="func (s *WorkflowSigner) VerifyWorkflow(" to="^}" -->
-`backend/internal/secrets/signing.go` lines 90–107
+`backend/internal/secrets/signing.go` lines 105–126
 
 ```go
 func (s *WorkflowSigner) VerifyWorkflow(wf *model.Workflow) error {
-	pub, ok := s.trusted[wf.SigningKeyID]
+	pub, ok := s.s.Trusted()[wf.SigningKeyID]
 	if !ok || wf.Signature == "" {
 		return ErrBadSignature
 	}
-	sig, err := base64.StdEncoding.DecodeString(wf.Signature)
+	raw, v3 := strings.CutPrefix(wf.Signature, sigV3)
+	sig, err := base64.StdEncoding.DecodeString(raw)
 	if err != nil {
 		return ErrBadSignature
 	}
 	msg, err := message(wf)
 	if err != nil {
 		return err
+	}
+	if v3 {
+		msg = digestMessage(msg)
 	}
 	if !ed25519.Verify(pub, msg, sig) {
 		return ErrBadSignature
@@ -503,6 +507,9 @@ The signed message is a domain-separated string:
   re-attributing a workflow to a more privileged user.
 - Unknown key ids or empty signatures fail; `trusted` can hold old public keys
   during rotation.
+- **v3** (current) signs `flowpilot-workflow:v3:` + hex(SHA-512(v2 message))
+  and stores `v3:<base64>`: a short, fixed-size input that a KMS can sign
+  (AWS KMS limits raw messages to 4096 bytes; lesson 21). v2 signatures still verify.
 
 ## Why it is designed this way
 
@@ -515,9 +522,8 @@ The signed message is a domain-separated string:
 
 Tests: `TestTamperedWorkflowDoesNotRun`, `TestSB01CreatePROnlyFromTestPass`,
 `TestUnsafeStoredGraphNeverExecutes`, `TestAllOfJoinSkipsWhenAnyInputSkipped`,
-`TestRunIdentityIsPublisherSnapshotIntersectCurrent`. Open: the signing key is
-an in-process seed (SECURITY.md SB-P3); signatures changed to v2, so old
-workflows must be re-published.
+`TestRunIdentityIsPublisherSnapshotIntersectCurrent`. The signing key can live in
+Vault Transit or AWS KMS (lesson 21); the local seed is a development provider.
 
 ## Try it
 

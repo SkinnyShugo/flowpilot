@@ -45,6 +45,9 @@ func (c Config) SafeView() map[string]any {
 		"sentryPollInterval": c.SentryPollInterval.String(), "sentryPollWorkflow": c.SentryPollWorkflow,
 		"githubApiBase": c.GitHubAPIBase, "githubToken": set(c.GitHubToken), "githubAppId": c.GitHubAppID,
 		"githubInstallationId": c.GitHubInstallationID, "githubAppKey": set(c.GitHubAppKey),
+		"jobSigning": c.JobSigning, "stateSealKey": set(c.StateSealKey), "kmsProvider": c.KMS.KEKProvider, "kmsKey": c.KMS.KEKKey,
+		"signingProvider": c.KMS.SigningProvider, "signingKeyRef": c.KMS.SigningKeyRef, "vaultAddr": redactURL(c.KMS.VaultAddr),
+		"vaultToken": set(c.KMS.VaultToken), "vaultTokenFile": c.KMS.VaultTokenFile,
 		"slackWebhookUrl": set(c.SlackWebhookURL), "sandboxMode": c.SandboxMode, "sandboxImage": c.SandboxImage,
 	}
 }

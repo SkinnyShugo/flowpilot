@@ -24,7 +24,7 @@ One subsection per excerpt. Never paste code by hand: add a marker and run
 `make learn-excerpts`, which fills in the exact file and line range.
 
 <!-- excerpt path="backend/cmd/fpctl/main.go" from="func rnd(" to="^}" -->
-`backend/cmd/fpctl/main.go` lines 19–25
+`backend/cmd/fpctl/main.go` lines 33–39
 
 ```go
 func rnd(n int) string {

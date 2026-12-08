@@ -290,6 +290,18 @@ func (m *Memory) DeleteProvider(_ context.Context, id string) error {
 	return nil
 }
 
+func (m *Memory) SwapProviderKey(_ context.Context, id, old, new string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, ok := m.providers[id]
+	if !ok || p.EncryptedKey != old {
+		return ErrNotFound
+	}
+	p.EncryptedKey = new
+	m.providers[id] = p
+	return nil
+}
+
 func (m *Memory) ClaimIssue(_ context.Context, key, runID string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

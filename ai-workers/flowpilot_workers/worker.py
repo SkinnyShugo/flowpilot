@@ -22,7 +22,7 @@ import redis
 
 from .crypto import Keyring
 from .handlers import handle
-from .jobauth import JobAuth, JobAuthError, RedisNonces, ResultSigner
+from .jobauth import JobAuth, JobAuthError, JobVerifier, RedisNonces, ResultSigner, parse_verify_keys
 from .models import Job, Result
 
 STREAM_PREFIX, GROUP = "flowpilot:jobs:", "flowpilot-workers"
@@ -48,8 +48,8 @@ def setup_logging() -> logging.Logger:
     return logging.getLogger("flowpilot.worker")
 
 
-def process(r: "redis.Redis", auth: JobAuth, keyring: Keyring, fields: dict, log: logging.Logger,
-            signer: "ResultSigner | None" = None, tenant: str = "default") -> None:
+def process(r: "redis.Redis", auth: "JobAuth | JobVerifier", keyring: Keyring, fields: dict, log: logging.Logger,
+            signer: "ResultSigner | None" = None, tenant: str = "default", result_auth: "JobAuth | None" = None) -> None:
     raw = fields.get(b"msg") or fields.get("msg")
     try:
         payload = auth.verify(json.loads(raw))
@@ -66,7 +66,11 @@ def process(r: "redis.Redis", auth: JobAuth, keyring: Keyring, fields: dict, log
         res.worker_id = signer.worker_id
         signed = signer.sign(res.model_dump_json())
     else:  # dev / legacy shared-key mode
-        signed = auth.sign(res.model_dump_json())
+        legacy = result_auth or auth
+        if not isinstance(legacy, JobAuth):
+            log.error("no result signing key: set FLOWPILOT_WORKER_ID/FLOWPILOT_WORKER_KEY")
+            return
+        signed = legacy.sign(res.model_dump_json())
     key = RESULT_PREFIX + job.id
     pipe = r.pipeline()
     pipe.rpush(key, json.dumps(signed))
@@ -78,11 +82,19 @@ def process(r: "redis.Redis", auth: JobAuth, keyring: Keyring, fields: dict, log
 def main() -> None:
     log = setup_logging()
     keyring = Keyring.from_env()
-    hmac_key = base64.b64decode(os.environ["FLOWPILOT_JOB_HMAC_KEY"])
     # socket_timeout must exceed the XREADGROUP block time, or blocking reads time out client-side.
     r = redis.Redis.from_url(os.environ.get("REDIS_URL", "redis://localhost:6379/0"),
                              socket_timeout=30, socket_connect_timeout=10, health_check_interval=30)
-    auth = JobAuth(hmac_key, RedisNonces(r))
+    hmac_b64 = os.environ.get("FLOWPILOT_JOB_HMAC_KEY", "")
+    legacy = JobAuth(base64.b64decode(hmac_b64), RedisNonces(r)) if hmac_b64 else None
+    if os.environ.get("FLOWPILOT_JOB_VERIFY_KEYS"):
+        # v2: Ed25519 public keys only - this worker cannot forge jobs.
+        auth = JobVerifier(parse_verify_keys(os.environ["FLOWPILOT_JOB_VERIFY_KEYS"]), RedisNonces(r))
+    elif legacy is not None:
+        log.warning("FLOWPILOT_JOB_VERIFY_KEYS not set: accepting HMAC-signed jobs with the shared key (legacy, dev only)")
+        auth = legacy
+    else:
+        raise SystemExit("set FLOWPILOT_JOB_VERIFY_KEYS (output of `fpctl job-pubkey`)")
     tenant = os.environ.get("FLOWPILOT_TENANT", "default")
     stream = STREAM_PREFIX + tenant
     signer = None
@@ -115,7 +127,7 @@ def main() -> None:
         for _stream, messages in resp or []:
             for msg_id, fields in messages:
                 try:
-                    process(r, auth, keyring, fields, log, signer, tenant)
+                    process(r, auth, keyring, fields, log, signer, tenant, legacy)
                 finally:
                     r.xack(stream, GROUP, msg_id)
     log.info("worker stopped")

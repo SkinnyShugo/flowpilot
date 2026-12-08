@@ -4,6 +4,8 @@
 package config
 
 import (
+	"github.com/SkinnyShugo/flowpilot/backend/internal/kms"
+
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -30,10 +32,18 @@ type Config struct {
 	SigningKey   string
 	SigningKeyID string
 	JobHMACKey   []byte
-	JWTSecret    []byte
-	JWTIssuer    string
-	JWTAudience  string
-	Tenant       string
+	// JobSigning: ed25519 (default; workers hold only the public key) or
+	// hmac (legacy shared key; refused in production).
+	JobSigning string
+	// StateSealKey seals run/approval state. Defaults to the local signing
+	// seed; required when the signing key lives in a KMS.
+	StateSealKey string
+	// KMS selects the KEK and signing-key providers (local | vault | awskms).
+	KMS         kms.Settings
+	JWTSecret   []byte
+	JWTIssuer   string
+	JWTAudience string
+	Tenant      string
 	// WorkersJSON: scoped worker identities {"id":{"tenant":..,"jobTypes":[..]}}.
 	WorkersJSON string
 	DevAuth     bool
@@ -106,6 +116,7 @@ func Load() (*Config, error) {
 	read(&c.SigningKey, "FLOWPILOT_SIGNING_KEY")
 	read(&hmacB64, "FLOWPILOT_JOB_HMAC_KEY")
 	read(&jwtSecret, "FLOWPILOT_JWT_SECRET")
+	read(&c.StateSealKey, "FLOWPILOT_STATE_SEAL_KEY")
 	read(&c.SentryToken, "SENTRY_AUTH_TOKEN")
 	read(&c.SentryWebhookSecret, "SENTRY_WEBHOOK_SECRET")
 	read(&c.GitHubToken, "GITHUB_TOKEN")
@@ -124,6 +135,12 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("GITHUB_APP_PRIVATE_KEY_FILE: %w", err)
 		}
 	}
+	c.JobSigning = env("FLOWPILOT_JOB_SIGNING", "ed25519")
+	c.KMS = kms.FromEnv(c.Production())
+	c.KMS.LocalSigningKey, c.KMS.LocalSigningKID = c.SigningKey, c.SigningKeyID
+	if c.StateSealKey == "" && c.KMS.SigningProvider == kms.Local {
+		c.StateSealKey = c.SigningKey
+	}
 	c.DevAuth, _ = strconv.ParseBool(os.Getenv("FLOWPILOT_DEV_AUTH"))
 	c.WorkersJSON = os.Getenv("FLOWPILOT_WORKERS")
 	if c.AITimeout, err = time.ParseDuration(env("AI_JOB_TIMEOUT", "5m")); err != nil {
@@ -137,11 +154,17 @@ func Load() (*Config, error) {
 
 func (c *Config) validate() error {
 	var errs []error
-	if c.MasterKeys == "" || c.ActiveKeyID == "" {
-		errs = append(errs, errors.New("FLOWPILOT_MASTER_KEYS and FLOWPILOT_ACTIVE_KEY_ID are required"))
+	if c.KMS.KEKProvider == kms.Local && (c.MasterKeys == "" || c.ActiveKeyID == "") {
+		errs = append(errs, errors.New("FLOWPILOT_MASTER_KEYS and FLOWPILOT_ACTIVE_KEY_ID are required with FLOWPILOT_KMS_PROVIDER=local"))
 	}
-	if c.SigningKey == "" {
+	if c.KMS.SigningProvider == kms.Local && c.SigningKey == "" {
 		errs = append(errs, errors.New("FLOWPILOT_SIGNING_KEY is required (Ed25519 seed for workflow signatures)"))
+	}
+	if len(c.StateSealKey) < 32 {
+		errs = append(errs, errors.New("FLOWPILOT_STATE_SEAL_KEY (>= 32 chars) is required when the signing key is in a KMS"))
+	}
+	if c.JobSigning != "ed25519" && c.JobSigning != "hmac" {
+		errs = append(errs, errors.New("FLOWPILOT_JOB_SIGNING must be ed25519 or hmac"))
 	}
 	if len(c.JobHMACKey) < 32 {
 		errs = append(errs, errors.New("FLOWPILOT_JOB_HMAC_KEY must decode to >= 32 bytes"))
@@ -161,6 +184,12 @@ func (c *Config) validate() error {
 		}
 		if c.WorkersJSON == "" {
 			errs = append(errs, errors.New("FLOWPILOT_WORKERS (scoped worker identities) is required in production"))
+		}
+		if c.JobSigning != "ed25519" {
+			errs = append(errs, errors.New("FLOWPILOT_JOB_SIGNING=hmac is not allowed in production (workers would be able to forge jobs)"))
+		}
+		if err := kms.FailClosed(true, c.KMS.KEKProvider, c.KMS.SigningProvider); err != nil {
+			errs = append(errs, err)
 		}
 		if c.SandboxMode != "docker" {
 			errs = append(errs, errors.New("SANDBOX_MODE must be docker in production"))

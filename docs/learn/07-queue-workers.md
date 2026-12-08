@@ -63,7 +63,7 @@ A worker identity is *data*: which tenant it serves and which job types it may
 answer. Configure it with `FLOWPILOT_WORKERS` on the API.
 
 <!-- excerpt path="backend/internal/secrets/jobauth.go" from="type SignedMessage struct {" to="^}" -->
-`backend/internal/secrets/jobauth.go` lines 35–43
+`backend/internal/secrets/jobauth.go` lines 39–51
 
 ```go
 type SignedMessage struct {
@@ -72,8 +72,12 @@ type SignedMessage struct {
 	Nonce     string `json:"nonce"`
 	Signature string `json:"sig"`
 	// KeyID names the per-worker key that signed a RESULT (scoped worker
-	// identities). Empty for API-signed jobs and legacy shared-key results.
+	// identities), or the Ed25519 key that signed a v2 JOB.
 	KeyID string `json:"kid,omitempty"`
+	// Alg is "ed25519" for v2 jobs (empty = v1 HMAC).
+	Alg string `json:"alg,omitempty"`
+	// Exp is the unix-seconds expiry of a v2 job.
+	Exp string `json:"exp,omitempty"`
 }
 ```
 <!-- /excerpt -->
@@ -81,7 +85,7 @@ type SignedMessage struct {
 ### Signing and verifying
 
 <!-- excerpt path="backend/internal/secrets/jobauth.go" from="func macWith(" to="^}" -->
-`backend/internal/secrets/jobauth.go` lines 71–75
+`backend/internal/secrets/jobauth.go` lines 79–83
 
 ```go
 func macWith(key []byte, ts, nonce, payload string) string {
@@ -93,7 +97,7 @@ func macWith(key []byte, ts, nonce, payload string) string {
 <!-- /excerpt -->
 
 <!-- excerpt path="backend/internal/secrets/jobauth.go" from="func (j *JobAuth) VerifyWith(" to="^}" -->
-`backend/internal/secrets/jobauth.go` lines 94–117
+`backend/internal/secrets/jobauth.go` lines 102–125
 
 ```go
 func (j *JobAuth) VerifyWith(ctx context.Context, m SignedMessage, key []byte) ([]byte, error) {
@@ -130,7 +134,7 @@ func (j *JobAuth) VerifyWith(ctx context.Context, m SignedMessage, key []byte) (
   cannot fill Redis with junk nonces.
 
 <!-- excerpt path="backend/internal/secrets/jobauth.go" from="func WorkerKey(" to="^}" -->
-`backend/internal/secrets/jobauth.go` lines 157–161
+`backend/internal/secrets/jobauth.go` lines 165–169
 
 ```go
 func WorkerKey(master []byte, tenant, workerID string) []byte {
@@ -148,7 +152,7 @@ for the operator to hand to that one worker.
 ### Per-tenant streams
 
 <!-- excerpt path="backend/internal/queue/redis.go" from="func (q *Redis) Enqueue(" to="^}" -->
-`backend/internal/queue/redis.go` lines 91–110
+`backend/internal/queue/redis.go` lines 97–121
 
 ```go
 func (q *Redis) Enqueue(ctx context.Context, job Job) error {
@@ -162,7 +166,12 @@ func (q *Redis) Enqueue(ctx context.Context, job Job) error {
 	if err != nil {
 		return err
 	}
-	msg, err := q.auth.Sign(payload)
+	var msg secrets.SignedMessage
+	if q.jobSigner != nil {
+		msg, err = q.jobSigner.Sign(ctx, payload)
+	} else {
+		msg, err = q.auth.Sign(payload)
+	}
 	if err != nil {
 		return err
 	}
@@ -181,7 +190,7 @@ each job's type and tenant so the result can be checked against them.
 ### Verifying a result
 
 <!-- excerpt path="backend/internal/queue/redis.go" from="func (q *Redis) verifyResult(" to="^}" -->
-`backend/internal/queue/redis.go` lines 131–157
+`backend/internal/queue/redis.go` lines 142–168
 
 ```go
 func (q *Redis) verifyResult(ctx context.Context, msg secrets.SignedMessage, jobID string, job Job) (*Result, error) {
@@ -266,3 +275,6 @@ and re-run the Redis tests — "worker without the job type" now fails. Revert.
 - HMAC + timestamp + nonce = integrity, freshness, single use.
 - Derived per-worker keys bind results to a worker, a tenant and job types.
 - The orchestrator verifies; the queue is untrusted.
+- Jobs (API → worker) are now Ed25519-signed so workers hold no job-signing
+  secret: see [22 — Ed25519 job signing](22-job-signing.md). This lesson's HMAC
+  scheme still signs *results* (worker → API) and is the legacy `hmac` job mode.

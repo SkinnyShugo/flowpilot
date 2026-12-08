@@ -23,6 +23,7 @@ import (
 	"github.com/SkinnyShugo/flowpilot/backend/internal/auth"
 	"github.com/SkinnyShugo/flowpilot/backend/internal/engine"
 	"github.com/SkinnyShugo/flowpilot/backend/internal/gitops"
+	"github.com/SkinnyShugo/flowpilot/backend/internal/kms"
 	"github.com/SkinnyShugo/flowpilot/backend/internal/model"
 	"github.com/SkinnyShugo/flowpilot/backend/internal/queue"
 	"github.com/SkinnyShugo/flowpilot/backend/internal/secrets"
@@ -62,6 +63,8 @@ type Server struct {
 	// FreshSession is the max age of the last password proof for production
 	// approvals (default 10 minutes).
 	FreshSession time.Duration
+	// KMSStatus reports key providers for the admin KMS page (nil => keyring only).
+	KMSStatus func() kms.Status
 }
 
 // Handler builds the HTTP handler with the full middleware chain.
@@ -112,6 +115,8 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/v1/users", R(auth.PermUsersManage, s.listUsers))
 	api.HandleFunc("POST /api/v1/users", R(auth.PermUsersManage, s.createUser))
 	api.HandleFunc("PATCH /api/v1/users/{id}", R(auth.PermUsersManage, s.updateUser))
+	api.HandleFunc("GET /api/v1/admin/kms", R(auth.PermSecretsManage, s.kmsStatus))
+	api.HandleFunc("POST /api/v1/admin/kms/rewrap", R(auth.PermSecretsManage, s.kmsRewrap))
 	mux.Handle("/api/", maxBody(256<<10, auth.Middleware(s.Verifier, s.ResolvePrincipal, s.DevPrincipal)(api)))
 
 	var h http.Handler = mux

@@ -41,6 +41,9 @@ type Store interface {
 	GetProvider(ctx context.Context, id string) (*model.Provider, error)
 	ListProviders(ctx context.Context) ([]model.Provider, error)
 	DeleteProvider(ctx context.Context, id string) error
+	// SwapProviderKey replaces the encrypted key only if it still equals old
+	// (compare-and-swap, used by KEK re-wrap). Returns ErrNotFound otherwise.
+	SwapProviderKey(ctx context.Context, id, old, new string) error
 	// SetProviderOption sets one key of Provider.Options (e.g. "langchain").
 	SetProviderOption(ctx context.Context, id, key string, value any) error
 

@@ -47,7 +47,7 @@ publish anything.
 ### The binary's entry point
 
 <!-- excerpt path="backend/cmd/api/main.go" from="func main() {" to="^}" -->
-`backend/cmd/api/main.go` lines 36–41
+`backend/cmd/api/main.go` lines 38–43
 
 ```go
 func main() {
@@ -94,7 +94,7 @@ plain `return err` — no `os.Exit` scattered around, so deferred cleanups run.
     <<: *hardening
     read_only: true
     tmpfs: ["/tmp"]
-    env_file: [.env]
+    env_file: [worker.env]   # NOT .env: workers never see API-only secrets (worker.env.example)
     environment:
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
     depends_on:

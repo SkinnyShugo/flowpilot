@@ -36,7 +36,13 @@ type Redis struct {
 	// must belong to the job's tenant and allow the job's type.
 	workers map[string]WorkerScope
 	pending sync.Map // job id -> Job (type, tenant) awaiting a result
+	// jobSigner, when set, signs jobs with Ed25519 (v2) instead of the
+	// shared HMAC key, so workers only need a public key to verify jobs.
+	jobSigner *secrets.JobSigner
 }
+
+// UseJobSigner switches job signing to Ed25519 (v2).
+func (q *Redis) UseJobSigner(js *secrets.JobSigner) { q.jobSigner = js }
 
 // StreamFor is the per-tenant job stream (per-tenant leasing).
 func StreamFor(tenant string) string { return StreamJobs + ":" + tenant }
@@ -99,7 +105,12 @@ func (q *Redis) Enqueue(ctx context.Context, job Job) error {
 	if err != nil {
 		return err
 	}
-	msg, err := q.auth.Sign(payload)
+	var msg secrets.SignedMessage
+	if q.jobSigner != nil {
+		msg, err = q.jobSigner.Sign(ctx, payload)
+	} else {
+		msg, err = q.auth.Sign(payload)
+	}
 	if err != nil {
 		return err
 	}

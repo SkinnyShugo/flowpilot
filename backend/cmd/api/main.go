@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"github.com/SkinnyShugo/flowpilot/backend/internal/engine"
 	"github.com/SkinnyShugo/flowpilot/backend/internal/gitops"
 	"github.com/SkinnyShugo/flowpilot/backend/internal/httpapi"
+	"github.com/SkinnyShugo/flowpilot/backend/internal/kms"
 	"github.com/SkinnyShugo/flowpilot/backend/internal/logging"
 	"github.com/SkinnyShugo/flowpilot/backend/internal/model"
 	"github.com/SkinnyShugo/flowpilot/backend/internal/notify"
@@ -50,13 +52,22 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	keyring, err := secrets.ParseKeyring(cfg.MasterKeys, cfg.ActiveKeyID)
+	km, err := kms.Build(ctx, cfg.KMS)
+	if err != nil {
+		return fmt.Errorf("kms: %w", err)
+	}
+	if km.Status.Dev {
+		log.Warn(kms.DevWarning, "kekProvider", cfg.KMS.KEKProvider, "signingProvider", cfg.KMS.SigningProvider)
+	}
+	keyring, err := secrets.BuildKeyring(cfg.MasterKeys, cfg.ActiveKeyID, km.KEK)
 	if err != nil {
 		return err
 	}
-	signer, err := secrets.NewWorkflowSigner(cfg.SigningKeyID, cfg.SigningKey, nil)
-	if err != nil {
-		return err
+	signer := secrets.NewWorkflowSignerFrom(km.Signer)
+	kmsStatus := func() kms.Status {
+		st := km.Status
+		st.ActiveKEK, st.ReadableKEKs = keyring.ActiveID(), keyring.KeyIDs()
+		return st
 	}
 
 	var st store.Store
@@ -86,6 +97,16 @@ func run() error {
 		rq, err := queue.NewRedisScoped(ctx, cfg.RedisURL, cfg.JobHMACKey, cfg.Tenant, workers)
 		if err != nil {
 			return err
+		}
+		if cfg.JobSigning == "ed25519" {
+			js, err := secrets.NewJobSigner(km.Signer, 0)
+			if err != nil {
+				return err
+			}
+			rq.UseJobSigner(js)
+			log.Info("jobs are Ed25519-signed; workers need FLOWPILOT_JOB_VERIFY_KEYS (fpctl job-pubkey)", "kid", js.KeyID())
+		} else {
+			log.Warn("FLOWPILOT_JOB_SIGNING=hmac: workers hold the shared job key and could forge jobs (dev only)")
 		}
 		q, nonces = rq, rq
 	} else {
@@ -147,7 +168,7 @@ func run() error {
 	eng.Verifier = signer
 	// Run/approval seals use a key derived from the API-only signing key
 	// (workers never see it; the database never stores it).
-	sealer, err := secrets.NewStateSealer([]byte(cfg.SigningKey))
+	sealer, err := secrets.NewStateSealer([]byte(cfg.StateSealKey))
 	if err != nil {
 		return err
 	}
@@ -196,7 +217,7 @@ func run() error {
 		DevPrincipal: dev, WebhookSecret: cfg.SentryWebhookSecret, WebhookNonces: nonces, CORSOrigins: cfg.CORSOrigin,
 		Production: cfg.Production(), RateLimit: httpapi.NewRateLimiter(300, time.Minute),
 		LoginLimit: httpapi.NewLoginLimiter(10, time.Minute), AllowSelfApproval: os.Getenv("FLOWPILOT_ALLOW_SELF_APPROVAL") == "true",
-		VCSFacts: vcsFacts}
+		VCSFacts: vcsFacts, KMSStatus: kmsStatus}
 
 	if cfg.SentryPollInterval > 0 && sentryClient != nil && cfg.SentryPollWorkflow != "" {
 		wf, err := st.GetWorkflow(ctx, cfg.SentryPollWorkflow)

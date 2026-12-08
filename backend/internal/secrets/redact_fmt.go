@@ -11,7 +11,7 @@ func (k *Keyring) MarshalJSON() ([]byte, error) { return []byte(`"[REDACTED keyr
 func (k *Keyring) LogValue() slog.Value         { return slog.StringValue(k.String()) }
 
 func (s *WorkflowSigner) String() string {
-	return "WorkflowSigner{keyId:" + s.keyID + ", private:[REDACTED]}"
+	return "WorkflowSigner{keyId:" + s.KeyID() + ", private:[REDACTED]}"
 }
 func (s *WorkflowSigner) GoString() string             { return s.String() }
 func (s *WorkflowSigner) MarshalJSON() ([]byte, error) { return []byte(`"[REDACTED signer]"`), nil }

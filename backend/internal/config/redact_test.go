@@ -11,7 +11,7 @@ import (
 
 func TestSecConfigNeverLeaksSecrets(t *testing.T) {
 	// Canary values generated at runtime (no secret-shaped literals in the repo).
-	secrets := make([]string, 12)
+	secrets := make([]string, 15)
 	for i := range secrets {
 		secrets[i] = fmt.Sprintf("canary%02dzz", i)
 	}
@@ -23,6 +23,7 @@ func TestSecConfigNeverLeaksSecrets(t *testing.T) {
 	c.SlackWebhookURL = "https://hooks.slack.com/services/" + secrets[8]
 	c.DatabaseURL = "postgres://flowpilot:" + secrets[9] + "@db:5432/flowpilot?sslkey=" + secrets[11]
 	c.RedisURL = "redis://:" + secrets[10] + "@redis:6379/0"
+	c.StateSealKey, c.KMS.VaultToken, c.KMS.LocalSigningKey = secrets[12], secrets[13], secrets[14]
 	var logs bytes.Buffer
 	lg := slog.New(slog.NewJSONHandler(&logs, nil))
 	lg.Info("config", "cfg", c, "ptr", &c)

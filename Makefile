@@ -1,4 +1,4 @@
-.PHONY: help check check-lessons learn-excerpts keygen worker-key admin-password dev-api dev-worker dev-web test test-go test-py test-web build lint security up down
+.PHONY: help check check-lessons learn-excerpts keygen worker-key job-pubkey rewrap admin-password dev-api dev-worker dev-web test test-go test-py test-web build lint security up down
 
 help:
 	@grep -E '^[a-z-]+:' Makefile | cut -d: -f1
@@ -8,6 +8,12 @@ keygen:            ## print fresh secrets for .env (never commit them)
 
 worker-key:        ## print FLOWPILOT_WORKER_* for one scoped worker: make worker-key ID=worker-1 TENANT=default (needs FLOWPILOT_JOB_HMAC_KEY in env)
 	cd backend && go run ./cmd/fpctl worker-key $(ID) $(or $(TENANT),default)
+
+job-pubkey:        ## print FLOWPILOT_JOB_VERIFY_KEYS for worker.env (public keys only; reads the API key-provider env)
+	cd backend && go run ./cmd/fpctl job-pubkey
+
+rewrap:            ## re-wrap stored provider keys under the active KEK (ARGS=--dry-run / --all)
+	cd backend && go run ./cmd/fpctl rewrap $(ARGS)
 
 admin-password:    ## write a random bootstrap admin password to ./secrets/admin_password (chmod 600)
 	@mkdir -p secrets && umask 077 && cd backend && go run ./cmd/fpctl password > ../secrets/admin_password && echo "wrote secrets/admin_password"

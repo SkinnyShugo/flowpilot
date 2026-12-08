@@ -59,6 +59,13 @@ make test      # Go, Python and frontend tests should all pass before you start
 Optional: [20 — LangChain engine](20-langchain.md) (only if you install the
 `langchain` extra).
 
+Hardening track (after 19):
+
+| # | Lesson | You learn | Languages / tools |
+|---|---|---|---|
+| 21 | [Key providers: local, Vault, AWS KMS](21-kms.md) | KEK vs DEK, AAD in a KMS, fail closed, re-wrap | Go, Python, Vault, AWS |
+| 22 | [Ed25519 job signing](22-job-signing.md) | asymmetric job auth, replay and downgrade defences | Go, Python, crypto |
+
 ## How each lesson is built
 
 Learning goals → files covered → **concepts first** → the code, walked through →

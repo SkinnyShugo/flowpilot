@@ -353,6 +353,17 @@ func (p *Postgres) SetProviderOption(ctx context.Context, id, key string, value 
 	return nil
 }
 
+func (p *Postgres) SwapProviderKey(ctx context.Context, id, old, new string) error {
+	ct, err := p.pool.Exec(ctx, `UPDATE providers SET encrypted_key=$3, updated_at=now() WHERE id=$1 AND encrypted_key=$2`, id, old, new)
+	if err != nil {
+		return err
+	}
+	if ct.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (p *Postgres) DeleteProvider(ctx context.Context, id string) error {
 	ct, err := p.pool.Exec(ctx, `DELETE FROM providers WHERE id=$1`, id)
 	if err != nil {

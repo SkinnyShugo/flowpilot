@@ -62,7 +62,7 @@ services:
     <<: *hardening
     read_only: true
     tmpfs: ["/tmp"]
-    env_file: [.env]
+    env_file: [worker.env]   # NOT .env: workers never see API-only secrets (worker.env.example)
     environment:
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
     depends_on:

@@ -58,7 +58,7 @@ database and queue). Orchestrators restart on the first and route on the second.
 ### Reading a value or a secret file
 
 <!-- excerpt path="backend/internal/config/config.go" from="func env(k, def string) string {" to="^}" -->
-`backend/internal/config/config.go` lines 60–65
+`backend/internal/config/config.go` lines 70–75
 
 ```go
 func env(k, def string) string {
@@ -75,7 +75,7 @@ func env(k, def string) string {
 silently becoming an empty string.
 
 <!-- excerpt path="backend/internal/config/config.go" from="func secret(k string) (string, error) {" to="^}" -->
-`backend/internal/config/config.go` lines 68–77
+`backend/internal/config/config.go` lines 78–87
 
 ```go
 func secret(k string) (string, error) {
@@ -100,16 +100,22 @@ func secret(k string) (string, error) {
 ### Refusing to start with weak settings
 
 <!-- excerpt path="backend/internal/config/config.go" from="func (c *Config) validate() error {" to="^}" -->
-`backend/internal/config/config.go` lines 138–170
+`backend/internal/config/config.go` lines 155–199
 
 ```go
 func (c *Config) validate() error {
 	var errs []error
-	if c.MasterKeys == "" || c.ActiveKeyID == "" {
-		errs = append(errs, errors.New("FLOWPILOT_MASTER_KEYS and FLOWPILOT_ACTIVE_KEY_ID are required"))
+	if c.KMS.KEKProvider == kms.Local && (c.MasterKeys == "" || c.ActiveKeyID == "") {
+		errs = append(errs, errors.New("FLOWPILOT_MASTER_KEYS and FLOWPILOT_ACTIVE_KEY_ID are required with FLOWPILOT_KMS_PROVIDER=local"))
 	}
-	if c.SigningKey == "" {
+	if c.KMS.SigningProvider == kms.Local && c.SigningKey == "" {
 		errs = append(errs, errors.New("FLOWPILOT_SIGNING_KEY is required (Ed25519 seed for workflow signatures)"))
+	}
+	if len(c.StateSealKey) < 32 {
+		errs = append(errs, errors.New("FLOWPILOT_STATE_SEAL_KEY (>= 32 chars) is required when the signing key is in a KMS"))
+	}
+	if c.JobSigning != "ed25519" && c.JobSigning != "hmac" {
+		errs = append(errs, errors.New("FLOWPILOT_JOB_SIGNING must be ed25519 or hmac"))
 	}
 	if len(c.JobHMACKey) < 32 {
 		errs = append(errs, errors.New("FLOWPILOT_JOB_HMAC_KEY must decode to >= 32 bytes"))
@@ -129,6 +135,12 @@ func (c *Config) validate() error {
 		}
 		if c.WorkersJSON == "" {
 			errs = append(errs, errors.New("FLOWPILOT_WORKERS (scoped worker identities) is required in production"))
+		}
+		if c.JobSigning != "ed25519" {
+			errs = append(errs, errors.New("FLOWPILOT_JOB_SIGNING=hmac is not allowed in production (workers would be able to forge jobs)"))
+		}
+		if err := kms.FailClosed(true, c.KMS.KEKProvider, c.KMS.SigningProvider); err != nil {
+			errs = append(errs, err)
 		}
 		if c.SandboxMode != "docker" {
 			errs = append(errs, errors.New("SANDBOX_MODE must be docker in production"))
@@ -162,7 +174,7 @@ func set[T string | []byte](v T) string {
 <!-- /excerpt -->
 
 <!-- excerpt path="backend/internal/config/redact.go" from="func (c Config) String() string {" to="^func \(c Config\) MarshalJSON" -->
-`backend/internal/config/redact.go` lines 52–64
+`backend/internal/config/redact.go` lines 55–67
 
 ```go
 func (c Config) String() string {
@@ -182,7 +194,7 @@ func (c Config) MarshalJSON() ([]byte, error) { return json.Marshal(c.SafeView()
 <!-- /excerpt -->
 
 <!-- excerpt path="backend/internal/config/redact.go" from="func (c Config) LogValue() slog.Value {" to="^}" -->
-`backend/internal/config/redact.go` lines 67–74
+`backend/internal/config/redact.go` lines 70–77
 
 ```go
 func (c Config) LogValue() slog.Value {
@@ -243,7 +255,7 @@ func New(w io.Writer, level, format string) *slog.Logger {
 ### Startup and graceful shutdown
 
 <!-- excerpt path="backend/cmd/api/main.go" from="func run() error {" lines="9" -->
-`backend/cmd/api/main.go` lines 43–51
+`backend/cmd/api/main.go` lines 45–53
 
 ```go
 func run() error {
@@ -259,7 +271,7 @@ func run() error {
 <!-- /excerpt -->
 
 <!-- excerpt path="backend/cmd/api/main.go" from="	errCh := make(chan error, 1)" to="^}" -->
-`backend/cmd/api/main.go` lines 237–253
+`backend/cmd/api/main.go` lines 258–274
 
 ```go
 	errCh := make(chan error, 1)
@@ -293,7 +305,7 @@ func run() error {
 ### Health checks
 
 <!-- excerpt path="backend/internal/httpapi/server.go" from="func (s *Server) ready(" to="^}" -->
-`backend/internal/httpapi/server.go` lines 176–188
+`backend/internal/httpapi/server.go` lines 181–193
 
 ```go
 func (s *Server) ready(w http.ResponseWriter, r *http.Request) {

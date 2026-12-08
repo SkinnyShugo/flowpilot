@@ -28,6 +28,8 @@ langchain = [
   "langchain-google-genai>=4.5,<5",
   "langchain-ollama>=1.2,<2",
 ]
+# Optional AWS KMS key provider (FLOWPILOT_KMS_PROVIDER=awskms).
+awskms = ["boto3>=1.35"]
 dev = ["pytest>=8", "bandit>=1.7", "pip-audit>=2.7"]
 
 [project.entry-points."flowpilot.providers"]
