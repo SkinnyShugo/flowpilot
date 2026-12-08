@@ -30,7 +30,9 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.13" }
       - run: pip install -e ".[dev]"
-      - run: python -m pytest -q
+      - run: python -m pytest -q   # without the LangChain extra: proves graceful degradation
+      - run: pip install -e ".[langchain]"
+      - run: python -m pytest -q tests/test_langchain_engine.py tests/test_langchain_missing.py
       - run: bandit -q -r flowpilot_workers
       - run: pip-audit
 
