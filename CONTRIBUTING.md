@@ -28,6 +28,24 @@ make lint security              # go vet, oxlint, govulncheck, gosec, bandit, pi
 - Keep PRs focused, describe the threat-model impact, and update SECURITY.md if a
   control changes.
 
+## Lessons (docs/learn) — required with every feature
+
+FlowPilot doubles as a course ([docs/learn](docs/learn/00-index.md)). The rule:
+
+- **Every new feature, language, library or tool ships with a new or updated
+  lesson** under `docs/learn/`, written from [`_template.md`](docs/learn/_template.md):
+  concepts first, then the real code, walked through, then a "try it".
+- Code in lessons is **never pasted by hand**. Mark an excerpt with
+  `<!-- excerpt path="..." from="..." to="..." -->` … `<!-- /excerpt -->` and run
+  `make learn-excerpts`. Captions show the exact file and line range.
+- `scripts/check-lessons` (in `make check` and CI) fails when `backend/`,
+  `ai-workers/` or `frontend/src/` change with no change under `docs/learn/`,
+  and when any excerpt no longer matches the code. When an excerpt moves,
+  re-read the walkthrough next to it — the checker cannot tell whether your
+  prose is still true.
+- Pure refactors, dependency bumps or typo fixes that teach nothing new may opt
+  out with `[no-lesson]` in a commit message or the PR body. Say why.
+
 ## Reporting vulnerabilities
 
 Please do **not** open a public issue. Use GitHub's private vulnerability

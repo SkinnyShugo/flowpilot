@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Process rule: every change to product code ships with a new or updated lesson.
+#
+# Fails when backend/, ai-workers/ or frontend/src/ changed in the range but
+# nothing under docs/learn/ did, unless a commit message in the range or the
+# PR body ($PR_BODY) contains "[no-lesson]". Always checks that lesson code
+# excerpts match the code (scripts/learn_excerpts.py --check).
+#
+# Usage: scripts/check-lessons [BASE_REF]   (default: origin/main, else HEAD~1)
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+python3 scripts/learn_excerpts.py --check
+
+base="${1:-}"
+if [ -z "$base" ]; then
+  if git rev-parse -q --verify origin/main >/dev/null && [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
+    base=origin/main
+  else
+    base=HEAD~1
+  fi
+fi
+# Unknown base (e.g. first push: all-zero "before" SHA) -> previous commit.
+git rev-parse -q --verify "${base}^{commit}" >/dev/null 2>&1 || base=HEAD~1
+base="$(git merge-base "$base" HEAD)"
+
+changed="$(git diff --name-only "$base"...HEAD; git diff --name-only HEAD; git diff --name-only --cached)"
+code="$(printf '%s\n' "$changed" | grep -E '^(backend/|ai-workers/|frontend/src/)' | sort -u || true)"
+lessons="$(printf '%s\n' "$changed" | grep -E '^docs/learn/' | sort -u || true)"
+
+if [ -z "$code" ]; then
+  echo "check-lessons: no product code changed"; exit 0
+fi
+if [ -n "$lessons" ]; then
+  echo "check-lessons: OK (lessons changed: $(echo "$lessons" | tr '\n' ' '))"; exit 0
+fi
+if git log --format=%B "$base"..HEAD | grep -qF '[no-lesson]' || printf '%s' "${PR_BODY:-}" | grep -qF '[no-lesson]'; then
+  echo "check-lessons: product code changed without a lesson, opted out with [no-lesson]"; exit 0
+fi
+echo "check-lessons: FAIL — product code changed but no lesson under docs/learn/ was added or updated:" >&2
+printf '  %s\n' $code >&2
+echo "Add/update a lesson (see docs/learn/_template.md), or put [no-lesson] in the commit message / PR body for changes that teach nothing new." >&2
+exit 1

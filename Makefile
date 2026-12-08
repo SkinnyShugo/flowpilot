@@ -1,4 +1,4 @@
-.PHONY: help keygen worker-key admin-password dev-api dev-worker dev-web test test-go test-py test-web build lint security up down
+.PHONY: help check check-lessons learn-excerpts keygen worker-key admin-password dev-api dev-worker dev-web test test-go test-py test-web build lint security up down
 
 help:
 	@grep -E '^[a-z-]+:' Makefile | cut -d: -f1
@@ -22,6 +22,14 @@ dev-web:
 	cd frontend && npm run dev
 
 test: test-go test-py test-web
+
+check: test check-lessons   ## everything CI runs locally (tests + lesson rule)
+
+check-lessons:     ## fail if product code changed without a docs/learn lesson ([no-lesson] opts out)
+	scripts/check-lessons
+
+learn-excerpts:    ## regenerate code excerpts in docs/learn from the current code
+	python3 scripts/learn_excerpts.py --write
 
 test-go:
 	cd backend && go vet ./... && go test -race ./...

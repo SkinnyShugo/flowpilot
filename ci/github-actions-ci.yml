@@ -55,3 +55,17 @@ jobs:
         with: { fetch-depth: 0, persist-credentials: false }
       - uses: gitleaks/gitleaks-action@v2
         env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+
+  lessons:
+    # Process rule: product code changes ship with a lesson (docs/learn/), and
+    # lesson code excerpts must match the code. Opt out with [no-lesson].
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0, persist-credentials: false }
+      - name: check-lessons
+        env:
+          # Passed via env (never interpolated into the script) to avoid injection.
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+        run: scripts/check-lessons "$BASE"
