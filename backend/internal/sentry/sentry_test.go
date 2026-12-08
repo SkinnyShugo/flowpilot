@@ -135,3 +135,12 @@ func TestMapFramesAndImpact(t *testing.T) {
 		t.Fatalf("impact lo=%v hi=%v", lo, hi)
 	}
 }
+
+func TestRedactGitHubTokenFamilies(t *testing.T) {
+	for _, p := range []string{"ghp", "gho", "ghs", "ghu", "ghr"} {
+		tok := p + "_" + strings.Repeat("A1b2", 9)
+		if out := RedactString("token leaked " + tok + " here"); strings.Contains(out, tok) {
+			t.Errorf("%s token not redacted: %s", p, out)
+		}
+	}
+}

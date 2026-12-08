@@ -22,7 +22,7 @@ var redactPatterns = []struct {
 	{regexp.MustCompile(`\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`), "[AWS_KEY]"},
 	// Sentry token formats per docs.sentry.io/security-legal-pii/security/token-formats/
 	{regexp.MustCompile(`\bsntry[uscahi]_[A-Za-z0-9+/=_\-]{20,}`), "[SENTRY_TOKEN]"},
-	{regexp.MustCompile(`\b(?:sk|pk|rk|xai|ghp|gho|ghs|ghu|github_pat|glpat|xox[baprs])[-_][A-Za-z0-9_\-]{10,}\b`), "[TOKEN]"},
+	{regexp.MustCompile(`\b(?:sk|pk|rk|xai|ghp|gho|ghs|ghu|ghr|github_pat|glpat|xox[baprs])[-_][A-Za-z0-9_\-]{10,}\b`), "[TOKEN]"},
 	{regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|authorization|cookie|session(?:id)?)\b(["']?\s*[:=]\s*["']?)[^\s"'&,;]+`), "$1$2[REDACTED]"},
 	{regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`), "[EMAIL]"},
 	{regexp.MustCompile(`\+?\d{1,3}[ -]?\(?\d{2,3}\)?[ -]?\d{3}[ -]?\d{3,4}\b`), "[PHONE]"},

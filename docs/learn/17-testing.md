@@ -18,6 +18,7 @@
 | `backend/internal/queue/redis_scope_test.go` | real-Redis tests, skip when unset |
 | `ai-workers/tests/test_handlers.py` | pytest with fakes |
 | `frontend/src/test/reauth.test.ts` | vitest with a stubbed `fetch` |
+| `backend/internal/gitops/live_test.go`, `backend/internal/sentry/live_test.go`, `ai-workers/tests/test_live_llm.py` | gated live suites (skip unless configured) |
 
 ## Concepts first
 
@@ -197,6 +198,26 @@ describe('step-up', () => {
 
 `toHaveBeenCalledTimes(1)` proves no refresh call was made — the bug it guards
 against would log users out when they only needed to confirm a password.
+
+### Gated live suites
+
+Unit and integration tests use fakes (mock IdP, fake LLM, in-memory GitHub).
+Fakes prove *our* logic; only a real service proves the contract. The live
+suites run against real GitHub, Sentry, an LLM provider, Vault and LocalStack,
+and **skip** unless their environment is set, so `make test` never needs
+credentials:
+
+| Suite | Gate | What it proves |
+|---|---|---|
+| `gitops/live_test.go` | `FLOWPILOT_LIVE_GITHUB_REPO` + App or token file | clone, `fix/*` push (main refused locally), PR open/read/checks, cleanup |
+| `sentry/live_test.go` | `FLOWPILOT_LIVE_SENTRY_ORG` + token file | issue + latest event fetch (EU `de.sentry.io` default), redaction of the real event, webhook signature path |
+| `tests/test_live_llm.py` | `FLOWPILOT_LIVE_LLM_KIND` | one 16-token completion with a redacted prompt |
+| `kms/integration_test.go` | `FLOWPILOT_TEST_VAULT_ADDR`, `FLOWPILOT_TEST_AWS_ENDPOINT` | Vault Transit / AWS KMS wrap, sign, rotate |
+
+Rules they follow: secrets come from **files** (never argv or logs), test
+resources are throwaway and cleaned up with `t.Cleanup`, and nothing merges or
+writes to a default branch. `make test-live` runs them all (`-rs` / `-v` show
+which skipped and why — a skip is not a pass).
 
 ## Why it is designed this way
 

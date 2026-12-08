@@ -262,7 +262,7 @@ _PATTERNS = [
     ("bearer", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{12,}")),
     # Sentry: sntryu_/sntrys_/sntryc_/sntryh_ (+ reserved sntrya_/sntryi_), verified against docs.sentry.io
     ("token", re.compile(r"\bsntry[uschai]_[A-Za-z0-9+/=_\-]{20,}")),
-    ("token", re.compile(r"\b(?:ghp_|gho_|ghs_|ghu_|github_pat_|xox[baprs]-|sk-|xai-|AKIA|ASIA)[A-Za-z0-9_\-]{8,}")),
+    ("token", re.compile(r"\b(?:ghp_|gho_|ghs_|ghu_|ghr_|github_pat_|xox[baprs]-|sk-|xai-|AKIA|ASIA)[A-Za-z0-9_\-]{8,}")),
     ("url_credentials", re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/:@]+:[^\s/@]+@")),
     ("kv_secret", re.compile(r"(?i)\b(password|passwd|secret|api[_-]?key|token|access[_-]?key)(\s*[=:]\s*)(['\"]?)[^\s'\",;&]{4,}\3")),
     ("email", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),

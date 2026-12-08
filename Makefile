@@ -46,6 +46,10 @@ test-py:
 test-web:
 	cd frontend && npm test && npm run build
 
+test-live:         ## gated live suites (GitHub, Sentry, LLM, Vault, LocalStack); each skips unless its FLOWPILOT_LIVE_*/FLOWPILOT_TEST_* env is set (BUILDING.md 9)
+	cd backend && go test -count=1 -run 'Live' -v ./internal/gitops ./internal/sentry ./internal/kms ./internal/keymgmt
+	cd ai-workers && . .venv/bin/activate && python -m pytest -q -rs tests/test_live_llm.py tests/test_kms.py
+
 lint:
 	cd frontend && npm run lint
 
