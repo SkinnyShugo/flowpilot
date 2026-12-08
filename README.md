@@ -80,13 +80,15 @@ the If/Else engine, TensorFlow, auth, and the Sentry pipeline.
 
 ## Screenshots
 
-| Builder | Run detail | Approvals |
+| Login | Users & roles | Workflows |
 |---|---|---|
-| ![](docs/screenshots/builder.png) | ![](docs/screenshots/run-detail.png) | ![](docs/screenshots/approvals.png) |
+| ![](docs/screenshots/login.png) | ![](docs/screenshots/users.png) | ![](docs/screenshots/workflows.png) |
+| **Builder** | **Runs** | **Approvals** |
+| ![](docs/screenshots/builder.png) | ![](docs/screenshots/runs.png) | ![](docs/screenshots/approvals.png) |
 | **Providers** | **Coding** | **Log grid** |
 | ![](docs/screenshots/providers.png) | ![](docs/screenshots/coding.png) | ![](docs/screenshots/log-grid.png) |
 
-(Screenshots were captured before the login screen was added.)
+(Captured 2026-12-08 with headless Chrome against a local Postgres + Redis + worker stack, signed in as the bootstrap admin; example data only.)
 
 ## Repository layout
 
