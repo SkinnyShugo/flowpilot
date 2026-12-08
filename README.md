@@ -96,8 +96,15 @@ the If/Else engine, TensorFlow, auth, and the Sentry pipeline.
 backend/      Go API, DAG engine, auth, Sentry client, git/GitHub, sandbox, queue
 ai-workers/   Python workers: provider plugins, crypto interop, redaction, ML
 frontend/     React + TypeScript + Vite + Tailwind v4 + shadcn/ui + React Flow
-docs/         Screenshots, Sentry autofix notes
+docs/         Screenshots, Sentry autofix notes, learn/ (the course)
 ```
+
+## Learn the codebase
+
+[**docs/learn**](docs/learn/00-index.md) is a numbered course that teaches the
+concepts first (Go, HTTP, JWT, RBAC, DAGs, Redis Streams, HMAC, React, Docker,
+STRIDE…) and then walks through the real code with excerpts that CI keeps in
+sync with the source. Start at [00-index](docs/learn/00-index.md).
 
 ## Contributing & security
 

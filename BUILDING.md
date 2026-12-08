@@ -4,6 +4,10 @@ This is the complete guide: local development, configuration, architecture and
 the design of every security-relevant subsystem. Status: **NOT PRODUCTION
 READY** (see [SECURITY.md](SECURITY.md)).
 
+New to the code? Follow the course in [docs/learn](docs/learn/00-index.md):
+one lesson per subsystem, with excerpts checked against the source by
+`scripts/check-lessons` (`make check`).
+
 ## 1. Prerequisites
 
 | Tool | Version |

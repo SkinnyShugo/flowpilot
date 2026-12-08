@@ -8,7 +8,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/api ./cmd/api && \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/fpctl ./cmd/fpctl
 
 FROM alpine:3.22
-# git is needed by go-git for nothing at runtime, but ca-certificates is needed for TLS to Sentry/GitHub.
+# git: the hardened git layer (gitops/hardened.go) shells out to it; ca-certificates: TLS to Sentry/GitHub/LLM APIs.
 RUN apk add --no-cache ca-certificates git && adduser -D -u 10001 flowpilot && mkdir -p /work && chown flowpilot /work
 COPY --from=build /out/api /out/fpctl /usr/local/bin/
 USER 10001
