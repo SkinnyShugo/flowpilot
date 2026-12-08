@@ -44,7 +44,7 @@ limiter's buckets) must be locked.
 ### The chain
 
 <!-- excerpt path="backend/internal/httpapi/server.go" from="	mux.Handle(\"/api/\", maxBody(256<<10" to="^}" -->
-`backend/internal/httpapi/server.go` lines 114–123
+`backend/internal/httpapi/server.go` lines 115–124
 
 ```go
 	mux.Handle("/api/", maxBody(256<<10, auth.Middleware(s.Verifier, s.ResolvePrincipal, s.DevPrincipal)(api)))
@@ -323,7 +323,7 @@ func Require(perm Permission, h http.HandlerFunc) http.HandlerFunc {
 ### Strict JSON
 
 <!-- excerpt path="backend/internal/httpapi/server.go" from="func decode(r *http.Request, v any) error {" to="^}" -->
-`backend/internal/httpapi/server.go` lines 137–144
+`backend/internal/httpapi/server.go` lines 138–145
 
 ```go
 func decode(r *http.Request, v any) error {

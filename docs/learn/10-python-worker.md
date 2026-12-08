@@ -212,7 +212,7 @@ def main() -> None:
 ### Dispatch and safe failures
 
 <!-- excerpt path="ai-workers/flowpilot_workers/handlers.py" from="HANDLERS: Dict" to="^        return Result\(job_id=job.id, ok=False, error=f\"internal" -->
-`ai-workers/flowpilot_workers/handlers.py` lines 111–145
+`ai-workers/flowpilot_workers/handlers.py` lines 147–181
 
 ```python
 HANDLERS: Dict[str, Callable[[Job, Keyring], Dict]] = {

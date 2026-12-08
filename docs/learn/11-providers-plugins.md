@@ -186,11 +186,11 @@ details). Timeouts and retries are bounded.
 
 ### Keys only from the encrypted store
 
-<!-- excerpt path="ai-workers/flowpilot_workers/handlers.py" from="def _adapter(job: Job, keyring: Keyring):" to="^    return create\(cfg\)" -->
-`ai-workers/flowpilot_workers/handlers.py` lines 29–40
+<!-- excerpt path="ai-workers/flowpilot_workers/handlers.py" from="def _provider_cfg(job: Job, keyring: Keyring)" to="^    return create\(_provider_cfg" -->
+`ai-workers/flowpilot_workers/handlers.py` lines 30–44
 
 ```python
-def _adapter(job: Job, keyring: Keyring):
+def _provider_cfg(job: Job, keyring: Keyring) -> ProviderConfig:
     if job.provider is None:
         raise JobError("job has no provider")
     api_key = None
@@ -199,15 +199,19 @@ def _adapter(job: Job, keyring: Keyring):
             api_key = keyring.decrypt(job.provider.encrypted_key, "provider:" + job.provider.id).decode()
         except CryptoError:
             raise JobError("could not decrypt provider key (check FLOWPILOT_MASTER_KEYS)") from None
-    cfg = ProviderConfig(id=job.provider.id, kind=job.provider.kind, base_url=job.provider.base_url,
-                         model=job.provider.model, api_key=api_key, options=job.provider.options)
-    return create(cfg)
+    return ProviderConfig(id=job.provider.id, kind=job.provider.kind, base_url=job.provider.base_url,
+                          model=job.provider.model, api_key=api_key, options=job.provider.options)
+
+
+def _adapter(job: Job, keyring: Keyring):
+    return create(_provider_cfg(job, keyring))
 ```
 <!-- /excerpt -->
 
 The API stores provider keys encrypted; the job carries the envelope and the
 worker decrypts it **in memory** with AAD `provider:<id>`. The key is never
-written to disk or logs.
+written to disk or logs. `_provider_cfg` is shared by both engines (the optional
+LangChain engine in lesson 20 uses the same key source).
 
 ### Untrusted replies
 

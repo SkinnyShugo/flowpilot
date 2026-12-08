@@ -128,7 +128,7 @@ next request, because permissions come from `UserPermissions`, not from claims.
 ### Approvals: permission is necessary, not sufficient
 
 <!-- excerpt path="backend/internal/httpapi/server.go" from="func (s *Server) decide(" to="^	// PR-bound approvals" -->
-`backend/internal/httpapi/server.go` lines 579–645
+`backend/internal/httpapi/server.go` lines 580–646
 
 ```go
 func (s *Server) decide(w http.ResponseWriter, r *http.Request) {

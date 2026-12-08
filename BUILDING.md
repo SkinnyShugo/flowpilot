@@ -234,6 +234,46 @@ needs `secrets:manage`). Remote kinds require `https://`; local kinds (`ollama`,
 `local`) may use `http://` and need no key. Plugins register via the Python
 entry-point group `flowpilot.providers`.
 
+## 8a. Optional LangChain engine
+
+AI Process / AI Task nodes have an **Engine** setting: `native` (default, the
+built-in SDK adapters) or `langchain`. The LangChain engine is an adapter in the
+worker (`ai-workers/flowpilot_workers/langchain_engine.py`) behind the same job
+interface; it is **off by default** and needs all three of:
+
+1. The extra: `pip install -e "ai-workers[langchain]"` (Docker:
+   `WORKER_EXTRAS=langchain docker compose build worker`). It installs
+   `langchain-core`, `langchain-openai`, `langchain-anthropic`,
+   `langchain-google-genai` and `langchain-ollama` (pinned major versions).
+2. `FLOWPILOT_LANGCHAIN_ENABLED=1` in the worker environment.
+3. The per-provider toggle on the Providers page (`providers:manage`; calls
+   `PUT /api/v1/providers/{id}/langchain {"enabled": true}`, audited as
+   `provider.update`).
+
+"Test connection" reports the worker's LangChain status (not installed /
+disabled / ready / test call result) under each provider. A node set to
+`langchain` fails with a clear message when any of the three is missing; the
+worker keeps working without the extra.
+
+What it supports: a simple chain (`ChatPromptTemplate | chat model`) and
+tool calling with **declarative** tools:
+
+```json
+{"engine": "langchain", "prompt": "Where is order {{$input.id}}?",
+ "tools": [{"name": "lookup_order", "description": "Find an order",
+            "parameters": {"type": "object", "properties": {"id": {"type": "string"}}}}],
+ "toolChoice": "auto"}
+```
+
+FlowPilot never executes tools: the node output gets `tool_calls`
+(`[{name, args, id}]`, only bound names) for downstream Validate / If-Else /
+Approval nodes. Kind mapping: `openai_compatible`/`local` → `ChatOpenAI`
+(with `base_url`), `anthropic` → `ChatAnthropic`, `gemini` →
+`ChatGoogleGenerativeAI`, `ollama` → `ChatOllama` (the `/v1` suffix is removed).
+Keys come only from the encrypted store; LangSmith tracing is forced off unless
+`FLOWPILOT_LANGCHAIN_TRACING=1`; the autofix pipeline always uses `native`.
+See SECURITY.md FP-LC and lesson [20](docs/learn/20-langchain.md).
+
 ## 9. Optional TensorFlow
 
 `pip install -e "ai-workers[ml]"` installs `tensorflow-cpu`. `ml.anomaly` uses a

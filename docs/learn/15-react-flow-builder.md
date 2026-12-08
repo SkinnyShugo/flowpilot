@@ -174,7 +174,7 @@ export const EDGE_STYLE = { type: 'smoothstep', animated: true, style: { stroke:
 ### Client-side schemas
 
 <!-- excerpt path="frontend/src/components/workflow/schemas.ts" from="export function validateNodeConfig(" to="^}" -->
-`frontend/src/components/workflow/schemas.ts` lines 39–51
+`frontend/src/components/workflow/schemas.ts` lines 50–62
 
 ```ts
 export function validateNodeConfig(node: FlowNode): FieldErrors {

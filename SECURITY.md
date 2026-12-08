@@ -138,6 +138,7 @@ the control exists in FlowPilot after the merge.
 | FP-P12 | CSP for the SPA allows `'unsafe-inline'` styles (Monaco/Tailwind runtime) | Low | INFORMATIONAL | Nonce-based styles when feasible |
 | FP-P13 | SQL injection in store | – | NOT REPRODUCED | All queries parameterised (pgx); not fuzzed |
 | FP-P14 | Mobile / payments | – | NOT APPLICABLE | – |
+| FP-LC | Optional LangChain engine (`pip install .[langchain]`, 2026-12-08) adds a large third-party dependency tree in the worker and a second path to the model APIs. Threats: key leakage via env-var fallbacks or tracing, prompt/data exfiltration via LangSmith, code execution via agent/tool integrations, hub prompt pulls, tool-call injection | Medium | MITIGATED (design + tests) | Off by default: needs the extra, `FLOWPILOT_LANGCHAIN_ENABLED=1` **and** a per-provider toggle (`providers:manage`, audited). Keys only from the encrypted store, passed in memory (no `*_API_KEY` env); same redaction before calls; only `langchain-core` + provider integrations (no agents, hub, community); tools are declarative JSON schemas and are **never executed** — tool calls are filtered to bound names, size-capped and returned as untrusted output; LangSmith tracing forced off per call unless `FLOWPILOT_LANGCHAIN_TRACING=1`; errors reduced to type names; autofix (`ai.code_fix`) always uses the native engine. Tests: `test_langchain_engine.py`, `test_langchain_missing.py`, `TestAIEngineConfig`, `TestLangChainEngineNeedsProviderToggleAndPassesTools`, `TestProviderLangChainToggle`, `langchain.test.tsx`. Residual: supply-chain risk of the extra (pin + `pip-audit`), provider SDK behaviour inside LangChain not tested against live APIs |
 
 ### 3.4 Sentry-builder module (SB-*) integration status *(2026-12-08)*
 
@@ -225,10 +226,10 @@ the approver's credentials.
 | `govulncheck ./...` (go1.27.3) | **1 vulnerability: GO-2026-6859** in `net/http`, fixed in go1.27.4 |
 | `govulncheck ./...` (go1.27.4) | No vulnerabilities found |
 | `gosec ./...` | 8 issues, triaged: G703/G304 ×2 (`config.go` reads operator-supplied `*_FILE` paths — accepted), G204 ×2 (`sandbox/runner.go` runs operator-configured test commands without a shell — accepted, see FP-P1), G104 ×2 (unchecked `Close`/cleanup errors — low) |
-| `pytest` | 68 passed |
+| `pytest` | 87 passed (incl. 19 LangChain tests with mocked chat models, extra installed: langchain-core 1.9.2, -openai 1.8.8, -anthropic 1.9.0, -google-genai 4.5.4, -ollama 1.2.0) |
 | `bandit -r flowpilot_workers` | 1 low (B112 try/except/continue in plugin discovery — intentional) |
-| `pip-audit` | clean after upgrading pip (was 7 advisories in pip 25.1.1) |
-| `vitest` / `tsc` | 28 passed / clean |
+| `pip-audit` | clean after upgrading pip (was 7 advisories in pip 25.1.1); clean with the `[langchain]` extra installed |
+| `vitest` / `tsc` | 33 passed / clean |
 | `npm audit` | clean after `dompurify` override (was 1 high, 1 moderate) |
 | `gitleaks git` (full history) | no leaks found; every commit is also scanned staged before commit |
 | Live E2E (Postgres 17 + Redis + API + scoped worker + fake LLM, real login, no dev auth) | 27/27 checks pass: login/lockout/CSRF refresh rotation, RBAC 403s, provider test and AI nodes via the worker, publish, SoD (initiator cannot approve), second approver approves, 409 on deleting a workflow with runs, audit, logout. Worker key, job key and JWT secret absent from API and worker logs |

@@ -293,7 +293,7 @@ func run() error {
 ### Health checks
 
 <!-- excerpt path="backend/internal/httpapi/server.go" from="func (s *Server) ready(" to="^}" -->
-`backend/internal/httpapi/server.go` lines 175–187
+`backend/internal/httpapi/server.go` lines 176–188
 
 ```go
 func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
