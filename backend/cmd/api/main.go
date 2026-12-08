@@ -114,6 +114,7 @@ func run() error {
 		deps.Watcher = autofix.SentryStagingWatcher{Source: sentryClient}
 	}
 	var ts gitops.TokenSource
+	var vcsFacts gitops.PRFactsSource = gitops.NoVCS{} // fail closed until a VCS is configured
 	switch {
 	case cfg.GitHubAppID != "" && len(cfg.GitHubAppKey) > 0:
 		ts = &gitops.GitHubApp{AppID: cfg.GitHubAppID, InstallationID: cfg.GitHubInstallationID, PrivateKeyPEM: cfg.GitHubAppKey, APIBase: cfg.GitHubAPIBase}
@@ -122,8 +123,10 @@ func run() error {
 		ts = gitops.StaticToken(cfg.GitHubToken)
 	}
 	if ts != nil {
-		vcs := autofix.GitHubVCS{GH: gitops.NewGitHub(cfg.GitHubAPIBase, ts)}
+		gh := gitops.NewGitHub(cfg.GitHubAPIBase, ts)
+		vcs := autofix.GitHubVCS{GH: gh}
 		deps.VCS, deps.Work = vcs, autofix.GitWorkspace{Root: cfg.WorkDir, VCS: vcs}
+		vcsFacts = gh
 	}
 	if raw := os.Getenv("FLOWPILOT_REPO_POLICIES"); raw != "" {
 		if err := json.Unmarshal([]byte(raw), &deps.Policies); err != nil {
@@ -174,10 +177,11 @@ func run() error {
 			Permissions: auth.DefaultRolePermissions()[auth.RoleAdmin]}
 	}
 	srv := &httpapi.Server{Store: st, Engine: eng, Queue: q, Keyring: keyring, Signer: signer, Dispatcher: disp, Sentry: sentryClient, Log: log,
-		Verifier:     &auth.Verifier{Secret: cfg.JWTSecret, Issuer: cfg.JWTIssuer, Audience: cfg.JWTAudience},
+		Verifier:     &auth.Verifier{Secret: cfg.JWTSecret, Issuer: cfg.JWTIssuer, Audience: cfg.JWTAudience, Tenant: cfg.Tenant},
 		DevPrincipal: dev, WebhookSecret: cfg.SentryWebhookSecret, WebhookNonces: nonces, CORSOrigins: cfg.CORSOrigin,
 		Production: cfg.Production(), RateLimit: httpapi.NewRateLimiter(300, time.Minute),
-		LoginLimit: httpapi.NewLoginLimiter(10, time.Minute), AllowSelfApproval: os.Getenv("FLOWPILOT_ALLOW_SELF_APPROVAL") == "true"}
+		LoginLimit: httpapi.NewLoginLimiter(10, time.Minute), AllowSelfApproval: os.Getenv("FLOWPILOT_ALLOW_SELF_APPROVAL") == "true",
+		VCSFacts: vcsFacts}
 
 	if cfg.SentryPollInterval > 0 && sentryClient != nil && cfg.SentryPollWorkflow != "" {
 		wf, err := st.GetWorkflow(ctx, cfg.SentryPollWorkflow)

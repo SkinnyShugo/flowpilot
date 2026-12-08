@@ -210,3 +210,44 @@ func (m *Memory) FamilyActive(_ context.Context, familyID string) (bool, error) 
 	}
 	return false, nil
 }
+
+func (m *Memory) FamilyAuthTime(_ context.Context, familyID string) (time.Time, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var best time.Time
+	found := false
+	now := time.Now()
+	for _, t := range m.a().tokens {
+		if t.FamilyID == familyID && t.RevokedAt == nil && now.Before(t.ExpiresAt) {
+			at := t.AuthTime
+			if at.IsZero() {
+				at = t.CreatedAt
+			}
+			if !found || at.After(best) {
+				best, found = at, true
+			}
+		}
+	}
+	if !found {
+		return time.Time{}, ErrNotFound
+	}
+	return best, nil
+}
+
+func (m *Memory) TouchFamilyAuthTime(_ context.Context, familyID string, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	now := time.Now()
+	for id, t := range m.a().tokens {
+		if t.FamilyID == familyID && t.RevokedAt == nil && now.Before(t.ExpiresAt) {
+			t.AuthTime = at
+			m.a().tokens[id] = t
+			n++
+		}
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}

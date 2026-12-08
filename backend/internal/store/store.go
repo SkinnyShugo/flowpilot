@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/SkinnyShugo/flowpilot/backend/internal/model"
 )
@@ -72,6 +73,10 @@ type Store interface {
 	RotateRefreshToken(ctx context.Context, oldID string, next *model.RefreshToken) error
 	RevokeFamily(ctx context.Context, familyID string) error
 	FamilyActive(ctx context.Context, familyID string) (bool, error)
+	// FamilyAuthTime returns the auth_time of an active family (ErrNotFound otherwise).
+	FamilyAuthTime(ctx context.Context, familyID string) (time.Time, error)
+	// TouchFamilyAuthTime records a fresh re-authentication for an active family.
+	TouchFamilyAuthTime(ctx context.Context, familyID string, t time.Time) error
 
 	Stats(ctx context.Context) (*model.Stats, error)
 	Ping(ctx context.Context) error

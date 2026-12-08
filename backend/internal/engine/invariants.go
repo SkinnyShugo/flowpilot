@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/SkinnyShugo/flowpilot/backend/internal/auth"
 	"github.com/SkinnyShugo/flowpilot/backend/internal/model"
 )
 
@@ -58,8 +59,8 @@ const (
 // be configured with. Config can raise it, never lower it.
 var ApprovalMinRoleFloor = map[string]string{"": "approver", ApprovalStaging: "approver", ApprovalProduction: "approver"}
 
-// RoleRank orders roles for min_role checks (kept in sync with auth.RoleRank).
-var RoleRank = map[string]int{"viewer": 0, "operator": 1, "workflow_editor": 2, "developer": 2, "approver": 3, "release_manager": 3, "admin": 4}
+// RoleRank is the single role ordering (owned by the auth package).
+var RoleRank = auth.RoleRank
 
 // ValidateForRun is the validation repeated before every execution/resume:
 // structure (refs, types, DAG) plus every security invariant. Config

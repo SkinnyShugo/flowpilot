@@ -153,15 +153,15 @@ func (p *Postgres) SeedRBAC(ctx context.Context, mapping map[string][]string) er
 }
 
 func (p *Postgres) CreateRefreshToken(ctx context.Context, t *model.RefreshToken) error {
-	_, err := p.pool.Exec(ctx, `INSERT INTO refresh_tokens (id,user_id,family_id,token_hash,expires_at,created_at) VALUES ($1,$2,$3,$4,$5,$6)`,
-		t.ID, t.UserID, t.FamilyID, t.TokenHash, t.ExpiresAt, t.CreatedAt)
+	_, err := p.pool.Exec(ctx, `INSERT INTO refresh_tokens (id,user_id,family_id,token_hash,expires_at,created_at,auth_time) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+		t.ID, t.UserID, t.FamilyID, t.TokenHash, t.ExpiresAt, t.CreatedAt, authTimeOr(t))
 	return mapErr(err)
 }
 
 func (p *Postgres) GetRefreshTokenByHash(ctx context.Context, hash string) (*model.RefreshToken, error) {
 	var t model.RefreshToken
-	err := p.pool.QueryRow(ctx, `SELECT id,user_id,family_id,token_hash,expires_at,created_at,revoked_at,replaced_by FROM refresh_tokens WHERE token_hash=$1`, hash).
-		Scan(&t.ID, &t.UserID, &t.FamilyID, &t.TokenHash, &t.ExpiresAt, &t.CreatedAt, &t.RevokedAt, &t.ReplacedBy)
+	err := p.pool.QueryRow(ctx, `SELECT id,user_id,family_id,token_hash,expires_at,created_at,revoked_at,replaced_by,auth_time FROM refresh_tokens WHERE token_hash=$1`, hash).
+		Scan(&t.ID, &t.UserID, &t.FamilyID, &t.TokenHash, &t.ExpiresAt, &t.CreatedAt, &t.RevokedAt, &t.ReplacedBy, &t.AuthTime)
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -177,8 +177,8 @@ func (p *Postgres) RotateRefreshToken(ctx context.Context, oldID string, next *m
 		if ct.RowsAffected() == 0 {
 			return ErrConflict
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO refresh_tokens (id,user_id,family_id,token_hash,expires_at,created_at) VALUES ($1,$2,$3,$4,$5,$6)`,
-			next.ID, next.UserID, next.FamilyID, next.TokenHash, next.ExpiresAt, next.CreatedAt)
+		_, err = tx.Exec(ctx, `INSERT INTO refresh_tokens (id,user_id,family_id,token_hash,expires_at,created_at,auth_time) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+			next.ID, next.UserID, next.FamilyID, next.TokenHash, next.ExpiresAt, next.CreatedAt, authTimeOr(next))
 		return mapErr(err)
 	})
 }
@@ -195,4 +195,34 @@ func (p *Postgres) FamilyActive(ctx context.Context, familyID string) (bool, err
 		return false, nil
 	}
 	return ok, err
+}
+
+func authTimeOr(t *model.RefreshToken) time.Time {
+	if t.AuthTime.IsZero() {
+		return t.CreatedAt
+	}
+	return t.AuthTime
+}
+
+func (p *Postgres) FamilyAuthTime(ctx context.Context, familyID string) (time.Time, error) {
+	var at *time.Time
+	err := p.pool.QueryRow(ctx, `SELECT max(auth_time) FROM refresh_tokens WHERE family_id=$1 AND revoked_at IS NULL AND expires_at > $2`, familyID, time.Now()).Scan(&at)
+	if err != nil {
+		return time.Time{}, mapErr(err)
+	}
+	if at == nil {
+		return time.Time{}, ErrNotFound
+	}
+	return *at, nil
+}
+
+func (p *Postgres) TouchFamilyAuthTime(ctx context.Context, familyID string, t time.Time) error {
+	ct, err := p.pool.Exec(ctx, `UPDATE refresh_tokens SET auth_time=$2 WHERE family_id=$1 AND revoked_at IS NULL AND expires_at > now()`, familyID, t)
+	if err != nil {
+		return err
+	}
+	if ct.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

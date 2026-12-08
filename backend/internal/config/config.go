@@ -33,6 +33,7 @@ type Config struct {
 	JWTSecret    []byte
 	JWTIssuer    string
 	JWTAudience  string
+	Tenant       string
 	DevAuth      bool
 	AITimeout    time.Duration
 	WorkDir      string
@@ -80,7 +81,7 @@ func Load() (*Config, error) {
 		LogLevel: env("LOG_LEVEL", "info"), LogFormat: env("LOG_FORMAT", "json"),
 		Store: env("FLOWPILOT_STORE", "postgres"), DatabaseURL: os.Getenv("DATABASE_URL"), RedisURL: os.Getenv("REDIS_URL"),
 		ActiveKeyID: os.Getenv("FLOWPILOT_ACTIVE_KEY_ID"), SigningKeyID: env("FLOWPILOT_SIGNING_KEY_ID", "wk1"),
-		JWTIssuer: env("FLOWPILOT_JWT_ISSUER", "flowpilot"), JWTAudience: env("FLOWPILOT_JWT_AUDIENCE", "flowpilot-api"),
+		JWTIssuer: env("FLOWPILOT_JWT_ISSUER", "flowpilot"), JWTAudience: env("FLOWPILOT_JWT_AUDIENCE", "flowpilot-api"), Tenant: env("FLOWPILOT_TENANT", "default"),
 		WorkDir:       env("FLOWPILOT_WORKDIR", os.TempDir()+"/flowpilot"),
 		SentryBaseURL: env("SENTRY_BASE_URL", "https://sentry.io"), SentryPollWorkflow: os.Getenv("SENTRY_POLL_WORKFLOW_ID"),
 		GitHubAPIBase: env("GITHUB_API_BASE", "https://api.github.com"), GitHubAppID: os.Getenv("GITHUB_APP_ID"),

@@ -42,15 +42,23 @@ func RegisterBuiltins(r *Registry) {
 	// approval: always pauses for a human.
 	r.Register("approval", HandlerFunc(func(_ context.Context, sc *StepContext) (Result, error) {
 		title := StringConfig(sc.Node.Config, "title", sc.Node.Name)
-		ctxv := map[string]any{"runId": sc.Run.ID, "startedBy": sc.Run.StartedBy}
-		// Bind the decision to the exact commit under review (e.g. the
-		// autofix PR head) when an upstream step produced one.
-		for _, out := range sc.Inputs {
-			if sha, ok := out["commitSha"].(string); ok && sha != "" {
+		ctxv := map[string]any{"runId": sc.Run.ID, "startedBy": sc.Run.StartedBy,
+			"kind": approvalKind(sc.Node), "minRole": MinRoleOf(sc.Node)}
+		// Bind the decision to the PR under review. Only a real PR stage
+		// upstream (typed by handler, not by node id) can supply it; an AI
+		// node emitting "commitSha" or "url" is ignored.
+		if pr, ok := sc.AncestorFromUses(UsesPR); ok {
+			if sha, ok := pr["commitSha"].(string); ok && sha != "" {
 				ctxv["commitSha"] = sha
 			}
-			if u, ok := out["url"].(string); ok && strings.HasPrefix(u, "https://") {
+			if u, ok := pr["url"].(string); ok && strings.HasPrefix(u, "https://") {
 				ctxv["prUrl"] = u
+			}
+			if n, ok := pr["number"]; ok {
+				ctxv["prNumber"] = n
+			}
+			if repo, ok := sc.Run.Input["repo"].(string); ok && repo != "" {
+				ctxv["repo"] = repo
 			}
 		}
 		return Result{Output: map[string]any{}, Gate: &Gate{Title: title,

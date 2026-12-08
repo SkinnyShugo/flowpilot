@@ -246,4 +246,5 @@ type RefreshToken struct {
 	CreatedAt  time.Time
 	RevokedAt  *time.Time
 	ReplacedBy string
+	AuthTime   time.Time // last password proof in this family (step-up freshness)
 }

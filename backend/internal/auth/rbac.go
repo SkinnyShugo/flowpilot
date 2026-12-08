@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"slices"
+	"time"
 )
 
 // Permission is a fine-grained action. The role -> permission mapping is
@@ -35,7 +36,26 @@ const (
 	RoleDeveloper = "developer"
 	RoleApprover  = "approver"
 	RoleViewer    = "viewer"
+	// RoleOperator (from the Sentry module's role ladder) can run published
+	// workflows and read issues, but cannot edit, publish or approve.
+	RoleOperator = "operator"
 )
+
+// RoleRank orders roles for approval min_role checks. The module's ladder
+// viewer < operator < developer < release_manager < admin maps onto ours with
+// release_manager == approver; workflow_editor ranks with developer.
+var RoleRank = map[string]int{RoleViewer: 0, RoleOperator: 1, RoleEditor: 2, RoleDeveloper: 2, RoleApprover: 3, "release_manager": 3, RoleAdmin: 4}
+
+// MaxRank returns the highest rank among roles (-1 when none is known).
+func MaxRank(roles []string) int {
+	best := -1
+	for _, r := range roles {
+		if v, ok := RoleRank[r]; ok && v > best {
+			best = v
+		}
+	}
+	return best
+}
 
 // AllPermissions lists every permission.
 var AllPermissions = []Permission{PermWorkflowsRead, PermWorkflowsCreate, PermWorkflowsEdit, PermWorkflowsPublish, PermWorkflowsRun,
@@ -55,6 +75,7 @@ func DefaultRolePermissions() map[string][]string {
 		RoleEditor:    str(PermWorkflowsRead, PermWorkflowsCreate, PermWorkflowsEdit, PermWorkflowsPublish, PermWorkflowsRun, PermIssuesRead),
 		RoleDeveloper: str(PermWorkflowsRead, PermWorkflowsCreate, PermWorkflowsEdit, PermWorkflowsRun, PermIssuesRead),
 		RoleApprover:  str(PermWorkflowsRead, PermApprovalsDecide, PermIssuesRead),
+		RoleOperator:  str(PermWorkflowsRead, PermWorkflowsRun, PermIssuesRead),
 		RoleViewer:    str(PermWorkflowsRead),
 	}
 }
@@ -68,6 +89,15 @@ type Principal struct {
 	Permissions []string `json:"permissions"`
 	SessionID   string   `json:"-"`
 	Dev         bool     `json:"dev,omitempty"`
+	Tenant      string   `json:"tenant,omitempty"`
+	// AuthTime is when the user last proved their password in this session
+	// (server-side value from the refresh family). Zero means "not fresh".
+	AuthTime time.Time `json:"authTime,omitempty"`
+}
+
+// FreshWithin reports whether the principal re-authenticated within d.
+func (p *Principal) FreshWithin(d time.Duration, now time.Time) bool {
+	return p != nil && !p.Dev && !p.AuthTime.IsZero() && now.Sub(p.AuthTime) <= d && !p.AuthTime.After(now.Add(time.Minute))
 }
 
 // Can reports whether the principal holds a permission.

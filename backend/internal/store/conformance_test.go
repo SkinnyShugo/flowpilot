@@ -55,3 +55,42 @@ func TestStoreContractCreateUserPersistsRoles(t *testing.T) {
 		})
 	}
 }
+
+// auth_time is carried by rotation and only bumped by TouchFamilyAuthTime.
+func TestStoreContractAuthTime(t *testing.T) {
+	for name, st := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			uid := uuid.NewString()
+			if err := st.CreateUser(ctx, &model.User{ID: uid, Email: uid + "@example.com", PasswordHash: "x", CreatedAt: time.Now().UTC()}); err != nil {
+				t.Fatal(err)
+			}
+			fam := uuid.NewString()
+			at := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+			t1 := &model.RefreshToken{ID: uuid.NewString(), UserID: uid, FamilyID: fam, TokenHash: uuid.NewString(), ExpiresAt: time.Now().Add(time.Hour), CreatedAt: time.Now(), AuthTime: at}
+			if err := st.CreateRefreshToken(ctx, t1); err != nil {
+				t.Fatal(err)
+			}
+			t2 := *t1
+			t2.ID, t2.TokenHash = uuid.NewString(), uuid.NewString()
+			if err := st.RotateRefreshToken(ctx, t1.ID, &t2); err != nil {
+				t.Fatal(err)
+			}
+			got, err := st.FamilyAuthTime(ctx, fam)
+			if err != nil || !got.Equal(at) {
+				t.Fatalf("auth_time after rotation = %v %v", got, err)
+			}
+			now := time.Now().UTC().Truncate(time.Second)
+			if err := st.TouchFamilyAuthTime(ctx, fam, now); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := st.FamilyAuthTime(ctx, fam); !got.Equal(now) {
+				t.Fatalf("touch: %v", got)
+			}
+			_ = st.RevokeFamily(ctx, fam)
+			if _, err := st.FamilyAuthTime(ctx, fam); err == nil {
+				t.Fatal("revoked family still has an auth_time")
+			}
+		})
+	}
+}

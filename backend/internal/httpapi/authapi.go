@@ -67,14 +67,16 @@ func (s *Server) ResolvePrincipal(ctx context.Context, c *auth.Claims) (*auth.Pr
 	if err != nil || u.Disabled {
 		return nil, auth.ErrToken
 	}
-	if ok, err := s.Store.FamilyActive(ctx, c.Sid); err != nil || !ok {
+	authTime, err := s.Store.FamilyAuthTime(ctx, c.Sid) // also proves the session is active
+	if err != nil {
 		return nil, auth.ErrToken
 	}
 	perms, err := s.Store.UserPermissions(ctx, u.ID)
 	if err != nil {
 		return nil, err
 	}
-	return &auth.Principal{Subject: u.ID, Name: u.Name, Email: u.Email, Roles: u.Roles, Permissions: perms, SessionID: c.Sid}, nil
+	return &auth.Principal{Subject: u.ID, Name: u.Name, Email: u.Email, Roles: u.Roles, Permissions: perms, SessionID: c.Sid,
+		Tenant: c.Tid, AuthTime: authTime}, nil
 }
 
 // LoginLimiter throttles login attempts per client IP (in addition to the
@@ -130,14 +132,18 @@ type sessionResp struct {
 
 // issueSession creates a refresh token in family (new family when empty),
 // sets cookies and returns the access token.
-func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, u *model.User, family string) (*sessionResp, *model.RefreshToken, error) {
+// authTime is carried over on refresh; zero (new login) means "now".
+func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, u *model.User, family string, authTime time.Time) (*sessionResp, *model.RefreshToken, error) {
 	if family == "" {
 		family = uuid.NewString()
 	}
 	raw, hash := auth.NewOpaqueToken()
 	now := time.Now().UTC()
-	rt := &model.RefreshToken{ID: uuid.NewString(), UserID: u.ID, FamilyID: family, TokenHash: hash, ExpiresAt: now.Add(s.refreshTTL()), CreatedAt: now}
-	at, err := s.Verifier.Issue(u.ID, family, s.accessTTL())
+	if authTime.IsZero() {
+		authTime = now
+	}
+	rt := &model.RefreshToken{ID: uuid.NewString(), UserID: u.ID, FamilyID: family, TokenHash: hash, ExpiresAt: now.Add(s.refreshTTL()), CreatedAt: now, AuthTime: authTime}
+	at, err := s.Verifier.IssueAt(u.ID, family, authTime, s.accessTTL())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -213,7 +219,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		s.storeErr(w, err)
 		return
 	}
-	resp, rt, err := s.issueSession(w, r, u, "")
+	resp, rt, err := s.issueSession(w, r, u, "", time.Time{})
 	if err == nil {
 		err = s.Store.CreateRefreshToken(r.Context(), rt)
 	}
@@ -283,7 +289,7 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, 401, "session expired")
 		return
 	}
-	resp, next, err := s.issueSession(w, r, u, rt.FamilyID)
+	resp, next, err := s.issueSession(w, r, u, rt.FamilyID, rt.AuthTime) // refresh never makes a session "fresher"
 	if err != nil {
 		errJSON(w, 500, "internal error")
 		return
@@ -299,6 +305,66 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, resp)
+}
+
+// reauth is the step-up endpoint: the signed-in user proves their password
+// again, which bumps auth_time for the session family. Bearer-authenticated
+// (no ambient credential, so no CSRF), rate-limited, and failures count
+// towards the account lockout exactly like a login.
+func (s *Server) reauth(w http.ResponseWriter, r *http.Request) {
+	p, _ := auth.FromContext(r.Context())
+	if p == nil || p.Dev || p.SessionID == "" {
+		errJSON(w, 401, "unauthenticated")
+		return
+	}
+	if !s.LoginLimit.Allow(clientIP(r)) {
+		w.Header().Set("Retry-After", "60")
+		errJSON(w, http.StatusTooManyRequests, "too many attempts, try again later")
+		return
+	}
+	var req struct {
+		Password string `json:"password"`
+	}
+	if err := decode(r, &req); err != nil || len(req.Password) > 256 {
+		errJSON(w, 400, "invalid request")
+		return
+	}
+	u, err := s.Store.GetUser(r.Context(), p.Subject)
+	if err != nil {
+		errJSON(w, 401, "unauthenticated")
+		return
+	}
+	now := time.Now().UTC()
+	if u.LockedUntil != nil && now.Before(*u.LockedUntil) {
+		auth.BurnPasswordCheck(req.Password)
+		errJSON(w, 401, "invalid password")
+		return
+	}
+	if ok, _ := auth.VerifyPassword(req.Password, u.PasswordHash); !ok || u.Disabled {
+		u.FailedLogins++
+		if u.FailedLogins >= maxFailedLogins {
+			until := now.Add(lockoutDuration)
+			u.LockedUntil, u.FailedLogins = &until, 0
+		}
+		_ = s.Store.UpdateUser(r.Context(), u)
+		s.authAudit(r, "auth.reauth.failed", "user:"+u.ID, nil)
+		errJSON(w, 401, "invalid password")
+		return
+	}
+	u.FailedLogins, u.LockedUntil = 0, nil
+	_ = s.Store.UpdateUser(r.Context(), u)
+	if err := s.Store.TouchFamilyAuthTime(r.Context(), p.SessionID, now); err != nil {
+		errJSON(w, 401, "session expired")
+		return
+	}
+	at, err := s.Verifier.IssueAt(u.ID, p.SessionID, now, s.accessTTL())
+	if err != nil {
+		errJSON(w, 500, "internal error")
+		return
+	}
+	s.authAudit(r, "auth.reauth", "user:"+u.ID, map[string]any{"session": p.SessionID})
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, 200, map[string]any{"accessToken": at, "expiresIn": int(s.accessTTL().Seconds()), "authTime": now})
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
@@ -317,7 +383,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 
 // ---- users (users:manage) ----
 
-var validRoles = map[string]bool{auth.RoleAdmin: true, auth.RoleEditor: true, auth.RoleDeveloper: true, auth.RoleApprover: true, auth.RoleViewer: true}
+var validRoles = map[string]bool{auth.RoleAdmin: true, auth.RoleEditor: true, auth.RoleDeveloper: true, auth.RoleApprover: true, auth.RoleViewer: true, auth.RoleOperator: true}
 
 var nameRe = regexp.MustCompile(`^[\p{L}\p{N} .'\-]{0,80}$`)
 

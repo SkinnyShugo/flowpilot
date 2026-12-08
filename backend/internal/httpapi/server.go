@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/SkinnyShugo/flowpilot/backend/internal/aijobs"
 	"github.com/SkinnyShugo/flowpilot/backend/internal/auth"
 	"github.com/SkinnyShugo/flowpilot/backend/internal/engine"
+	"github.com/SkinnyShugo/flowpilot/backend/internal/gitops"
 	"github.com/SkinnyShugo/flowpilot/backend/internal/model"
 	"github.com/SkinnyShugo/flowpilot/backend/internal/queue"
 	"github.com/SkinnyShugo/flowpilot/backend/internal/secrets"
@@ -53,6 +55,13 @@ type Server struct {
 	AccessTTL         time.Duration
 	RefreshTTL        time.Duration
 	AllowSelfApproval bool // single-operator installs only; default false (separation of duties)
+
+	// VCSFacts supplies the live PR head SHA, author and committers for
+	// approvals bound to a PR. nil => gitops.NoVCS (fail closed).
+	VCSFacts gitops.PRFactsSource
+	// FreshSession is the max age of the last password proof for production
+	// approvals (default 10 minutes).
+	FreshSession time.Duration
 }
 
 // Handler builds the HTTP handler with the full middleware chain.
@@ -74,6 +83,7 @@ func (s *Server) Handler() http.Handler {
 	R := auth.Require
 	api.HandleFunc("GET /api/v1/me", auth.Authenticated(s.me))
 	api.HandleFunc("GET /api/v1/auth/me", auth.Authenticated(s.me))
+	api.Handle("POST /api/v1/auth/reauth", maxBody(8<<10, auth.Authenticated(s.reauth)))
 	api.HandleFunc("GET /api/v1/stats", R(auth.PermWorkflowsRead, s.stats))
 	api.HandleFunc("GET /api/v1/templates", R(auth.PermWorkflowsRead, s.listTemplates))
 	api.HandleFunc("GET /api/v1/node-handlers", R(auth.PermWorkflowsRead, s.nodeHandlers))
@@ -567,11 +577,70 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 		s.storeErr(w, err)
 		return
 	}
+	if ap0.Status != model.ApprovalPending {
+		errJSON(w, 409, engine.ErrAlreadyDecided.Error())
+		return
+	}
+	// Policy (kind, min_role) comes from the SIGNED workflow definition, not
+	// from the approval row, so a database edit cannot weaken the gate.
+	node, err := s.approvalNode(r.Context(), ap0)
+	if err != nil {
+		s.Log.Warn("approval policy lookup failed", "approval", ap0.ID, "err", err)
+		errJSON(w, 409, "approval policy cannot be verified")
+		return
+	}
+	kind, _ := node.Config["kind"].(string)
+	minRole := engine.MinRoleOf(node)
+	deny := func(code int, reason, msg string) {
+		s.audit(r, "approval.denied", "approval:"+ap0.ID, ap0.RunID, map[string]any{"reason": reason})
+		errJSON(w, code, msg)
+	}
+	// Reviewers are never widened beyond min_role: approvals:decide is
+	// necessary but not sufficient.
+	if !p.Dev && auth.MaxRank(p.Roles) < auth.RoleRank[minRole] {
+		deny(403, "below_min_role", "forbidden: this approval requires role "+minRole+" or higher")
+		return
+	}
 	// Separation of duties: whoever started a run cannot approve its gates.
 	if started, _ := ap0.Context["startedBy"].(string); started == p.Actor() && !s.AllowSelfApproval && !p.Dev {
 		s.audit(r, "approval.self_approval_denied", "approval:"+ap0.ID, ap0.RunID, nil)
 		errJSON(w, 403, "forbidden: you started this run, another approver must decide")
 		return
+	}
+	// Production approvals need a fresh password proof (step-up).
+	if kind == engine.ApprovalProduction && req.Decision == "approve" {
+		maxAge := s.FreshSession
+		if maxAge <= 0 {
+			maxAge = 10 * time.Minute
+		}
+		if !p.FreshWithin(maxAge, time.Now()) {
+			s.audit(r, "approval.reauth_required", "approval:"+ap0.ID, ap0.RunID, nil)
+			writeJSON(w, 401, map[string]any{"error": "reauth_required", "maxAgeSeconds": int(maxAge.Seconds())})
+			return
+		}
+	}
+	// PR-bound approvals: SoD against the PR author/committers and binding to
+	// the LIVE head SHA, both fetched from the VCS now (fail closed).
+	if repo, n := prBinding(ap0.Context); repo != "" && n > 0 && req.Decision == "approve" {
+		src := s.VCSFacts
+		if src == nil {
+			src = gitops.NoVCS{}
+		}
+		facts, err := src.PRFacts(r.Context(), repo, n)
+		if err != nil {
+			s.Log.Warn("PR facts unavailable", "approval", ap0.ID, "err", err)
+			deny(503, "vcs_unavailable", "cannot verify the pull request right now; refusing to approve")
+			return
+		}
+		email := strings.ToLower(p.Email)
+		if !p.Dev && email != "" && slices.Contains(facts.Emails, email) {
+			deny(403, "pr_author_or_committer", "forbidden: you authored or committed to this pull request")
+			return
+		}
+		if req.CommitSHA == "" || req.CommitSHA != facts.HeadSHA {
+			deny(409, "head_moved", "the pull request head is not the commit you reviewed; reload and review again")
+			return
+		}
 	}
 	// The actor is ALWAYS the authenticated principal, never a body field.
 	ap, err := s.Engine.Decide(r.Context(), ap0.ID, req.Decision == "approve", p.Actor(), req.Comment, req.CommitSHA)
@@ -587,6 +656,46 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, 200, ap)
 	}
+}
+
+// approvalNode loads the approval's node from the (signature-verified)
+// workflow definition of its run.
+func (s *Server) approvalNode(ctx context.Context, ap *model.Approval) (model.Node, error) {
+	run, err := s.Store.GetRun(ctx, ap.RunID)
+	if err != nil {
+		return model.Node{}, err
+	}
+	wf, err := s.Store.GetWorkflow(ctx, run.WorkflowID)
+	if err != nil {
+		return model.Node{}, err
+	}
+	if s.Engine != nil && s.Engine.Verifier != nil {
+		if err := s.Engine.Verifier.VerifyWorkflow(wf); err != nil {
+			return model.Node{}, err
+		}
+	}
+	for _, n := range wf.Definition.Nodes {
+		if n.ID == ap.NodeID {
+			if n.Type != model.NodeApproval {
+				return model.Node{}, errors.New("approval node is not an approval")
+			}
+			return n, nil
+		}
+	}
+	return model.Node{}, errors.New("approval node not in workflow")
+}
+
+func prBinding(c map[string]any) (string, int) {
+	repo, _ := c["repo"].(string)
+	switch n := c["prNumber"].(type) {
+	case float64:
+		return repo, int(n)
+	case int:
+		return repo, n
+	case int64:
+		return repo, int(n)
+	}
+	return repo, 0
 }
 
 // ---- providers ----

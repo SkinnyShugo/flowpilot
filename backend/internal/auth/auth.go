@@ -27,7 +27,10 @@ type Verifier struct {
 	Secret   []byte
 	Issuer   string
 	Audience string
-	Now      func() time.Time
+	// Tenant, when set, is required in the "tid" claim (cross-tenant tokens
+	// are rejected). FlowPilot is single-tenant per deployment today.
+	Tenant string
+	Now    func() time.Time
 }
 
 // Claims are the access-token claims.
@@ -40,7 +43,9 @@ type Claims struct {
 	Exp int64  `json:"exp"`
 	Nbf int64  `json:"nbf,omitempty"`
 	Iat int64  `json:"iat"`
-	Typ string `json:"typ"` // must be "access"
+	Typ string `json:"typ"`                 // must be "access"
+	Tid string `json:"tid,omitempty"`       // tenant
+	At  int64  `json:"auth_time,omitempty"` // last password proof (informational; the server-side family value is authoritative)
 }
 
 // ErrToken is returned for any invalid token (no detail is leaked).
@@ -97,6 +102,9 @@ func (v *Verifier) Verify(tok string) (*Claims, error) {
 	if v.Audience != "" && !audOK(c.Aud, v.Audience) {
 		return nil, ErrToken
 	}
+	if v.Tenant != "" && c.Tid != v.Tenant {
+		return nil, ErrToken
+	}
 	return &c, nil
 }
 
@@ -114,14 +122,23 @@ func audOK(aud any, want string) bool {
 	return false
 }
 
-// Issue mints an access token for a user session.
+// Issue mints an access token for a user session (tenant = v.Tenant).
 func (v *Verifier) Issue(sub, sid string, ttl time.Duration) (string, error) {
+	return v.IssueAt(sub, sid, time.Time{}, ttl)
+}
+
+// IssueAt mints an access token carrying tid and auth_time.
+func (v *Verifier) IssueAt(sub, sid string, authTime time.Time, ttl time.Duration) (string, error) {
 	if len(v.Secret) < 32 {
 		return "", errors.New("JWT secret not configured (>= 32 bytes)")
 	}
 	enc := base64.RawURLEncoding
 	now := v.now()
-	body, err := json.Marshal(Claims{Sub: sub, Sid: sid, Jti: RandomID(), Iss: v.Issuer, Aud: v.Audience, Iat: now.Unix(), Exp: now.Add(ttl).Unix(), Typ: "access"})
+	c := Claims{Sub: sub, Sid: sid, Jti: RandomID(), Iss: v.Issuer, Aud: v.Audience, Iat: now.Unix(), Exp: now.Add(ttl).Unix(), Typ: "access", Tid: v.Tenant}
+	if !authTime.IsZero() {
+		c.At = authTime.Unix()
+	}
+	body, err := json.Marshal(c)
 	if err != nil {
 		return "", err
 	}

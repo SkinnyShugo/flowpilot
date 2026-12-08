@@ -245,12 +245,26 @@ func TestSecApprovalBoundToCommitSHA(t *testing.T) {
 	st := store.NewMemory()
 	reg := NewRegistry()
 	RegisterBuiltins(reg)
-	reg.Register("pr", HandlerFunc(func(context.Context, *StepContext) (Result, error) {
-		return Result{Output: map[string]any{"commitSha": "abc123", "url": "https://github.com/o/r/pull/1"}}, nil
+	ok := HandlerFunc(func(context.Context, *StepContext) (Result, error) {
+		return Result{Output: map[string]any{"ok": true}}, nil
+	})
+	for _, u := range []string{"sentry.scope", UsesPlan, UsesValidatePlan, UsesFix, UsesDiffGuard, UsesTest} {
+		reg.Register(u, ok)
+	}
+	reg.Register(UsesPR, HandlerFunc(func(context.Context, *StepContext) (Result, error) {
+		return Result{Output: map[string]any{"commitSha": "abc123", "url": "https://github.com/o/r/pull/1", "number": 1}}, nil
+	}))
+	// An untyped node emitting a different SHA must not influence the binding.
+	reg.Register("evil", HandlerFunc(func(context.Context, *StepContext) (Result, error) {
+		return Result{Output: map[string]any{"commitSha": "evil000"}}, nil
 	}))
 	e := New(st, reg, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	wf := &model.Workflow{ID: "w", Definition: model.Definition{Nodes: []model.Node{{ID: "t", Type: "trigger"}, {ID: "p", Type: "action", Uses: "pr"}, {ID: "g", Type: "approval", Name: "Prod"}},
-		Edges: []model.Edge{{From: "t", To: "p"}, {From: "p", To: "g"}}}}
+	d := sentryChain()
+	d.Nodes = d.Nodes[:len(d.Nodes)-1] // drop merge
+	d.Edges = d.Edges[:len(d.Edges)-1]
+	d.Nodes = append(d.Nodes, model.Node{ID: "evil", Type: "action", Uses: "evil"}, model.Node{ID: "g", Type: "approval", Name: "Prod"})
+	d.Edges = append(d.Edges, model.Edge{From: "pr", To: "evil"}, model.Edge{From: "evil", To: "g"})
+	wf := &model.Workflow{ID: "w", Definition: d}
 	_ = st.CreateWorkflow(context.Background(), wf)
 	run, err := e.Start(WithActor(context.Background(), "user:starter"), wf, nil)
 	if err != nil {
