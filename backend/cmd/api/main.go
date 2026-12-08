@@ -137,6 +137,13 @@ func run() error {
 
 	eng := engine.New(st, reg, log)
 	eng.Verifier = signer
+	// Run/approval seals use a key derived from the API-only signing key
+	// (workers never see it; the database never stores it).
+	sealer, err := secrets.NewStateSealer([]byte(cfg.SigningKey))
+	if err != nil {
+		return err
+	}
+	eng.Sealer, eng.EnforceRunIdentity = sealer, true
 
 	if os.Getenv("FLOWPILOT_SEED_TEMPLATES") != "false" {
 		if err := seed(ctx, st, signer); err != nil {
@@ -269,15 +276,10 @@ func resume(ctx context.Context, st store.Store, eng *engine.Engine, log *slog.L
 	}
 	for _, r := range runs {
 		if r.Status == model.StatusRunning || r.Status == model.StatusPending {
-			for _, s := range r.Steps {
-				if s.Status == model.StatusRunning {
-					s.Status = model.StatusPending // re-execute the interrupted step
-				}
-			}
-			r.Status = model.StatusPending
-			if err := st.UpdateRun(ctx, &r); err == nil {
+			if err := eng.Requeue(ctx, r.ID); err != nil {
+				log.Warn("not resuming run", "run_id", r.ID, "err", err)
+			} else {
 				log.Info("resuming run", "run_id", r.ID)
-				eng.Go(r.ID)
 			}
 		}
 	}

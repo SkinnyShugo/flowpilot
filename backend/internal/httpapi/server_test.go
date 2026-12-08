@@ -57,6 +57,8 @@ func newFixture(t *testing.T) *fixture {
 	}))
 	eng := engine.New(st, reg, log)
 	eng.Verifier = signer
+	sealer, _ := secrets.NewStateSealer([]byte(masterKey))
+	eng.Sealer, eng.EnforceRunIdentity = sealer, true
 	s := &Server{Store: st, Engine: eng, Queue: q, Keyring: kr, Signer: signer, Dispatcher: disp, Log: log,
 		Verifier:      &auth.Verifier{Secret: []byte(jwtSecret), Issuer: "flowpilot", Audience: "flowpilot-api"},
 		WebhookSecret: hookSecret, WebhookNonces: secrets.NewMemoryNonces(), CORSOrigins: []string{"http://localhost:5173"},
@@ -97,6 +99,18 @@ func (f *fixture) userWithSession(t *testing.T, id string, roles ...string) stri
 		t.Fatal(err)
 	}
 	return tok
+}
+
+// publishForTest gives wf a signed publication by user-admin.
+func (f *fixture) publishForTest(t *testing.T, wf *model.Workflow) {
+	t.Helper()
+	_ = token(t, auth.RoleAdmin) // ensures user-admin exists
+	now := time.Now().UTC()
+	wf.Enabled, wf.PublishedAt, wf.PublishedBy = true, &now, "user-admin"
+	wf.Publication = &model.Publication{By: "user-admin", Perms: engine.Delegable, At: now, ExpiresAt: now.Add(time.Hour)}
+	if err := f.srv.Signer.SignWorkflow(wf); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func token(t *testing.T, role string) string {
@@ -231,7 +245,7 @@ func TestSentryWebhook(t *testing.T) {
 	f := newFixture(t)
 	now := time.Now()
 	wf := &model.Workflow{ID: "wf-hook", Name: "hook", Enabled: true, PublishedAt: &now, Definition: model.Definition{Nodes: []model.Node{{ID: "t", Type: "trigger"}}}}
-	_ = f.srv.Signer.SignWorkflow(wf)
+	f.publishForTest(t, wf)
 	_ = f.store.CreateWorkflow(context.Background(), wf)
 	body := `{"action":"created","data":{"issue":{"id":"123","shortId":"WEB-1","title":"boom"}}}`
 	path := "/webhooks/sentry/wf-hook"

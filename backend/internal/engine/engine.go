@@ -37,6 +37,12 @@ type Engine struct {
 	// Verifier, when set, checks the workflow's Ed25519 signature before
 	// a run starts and before every resume.
 	Verifier WorkflowVerifier
+	// Sealer, when set, HMAC-seals run/approval rows and refuses to act on
+	// a row whose seal does not verify (SB-P1).
+	Sealer Sealer
+	// EnforceRunIdentity makes every node check the run identity
+	// (publication snapshot ∩ publisher's current permissions).
+	EnforceRunIdentity bool
 }
 
 // WorkflowVerifier verifies a workflow definition's signature.
@@ -101,6 +107,14 @@ func (e *Engine) Start(ctx context.Context, wf *model.Workflow, input map[string
 	for _, n := range wf.Definition.Nodes {
 		run.Steps[n.ID] = &model.StepState{NodeID: n.ID, Status: model.StatusPending}
 	}
+	if e.EnforceRunIdentity {
+		if _, err := e.runIdentity(ctx, wf); err != nil {
+			return nil, err
+		}
+	}
+	if err := e.sealRun(run); err != nil {
+		return nil, err
+	}
 	if err := e.store.CreateRun(ctx, run); err != nil {
 		return nil, err
 	}
@@ -139,6 +153,11 @@ func (e *Engine) Execute(ctx context.Context, runID string) error {
 	if err != nil {
 		return err
 	}
+	if err := e.checkRun(run); err != nil {
+		e.log.Error("run seal mismatch; refusing to execute", "run_id", run.ID)
+		e.logRun(ctx, run.ID, "", "error", "run state integrity check failed; execution refused", nil)
+		return err // do not re-save: never re-seal tampered state
+	}
 	if run.Status.Terminal() || run.Status == model.StatusWaitingApproval {
 		return nil
 	}
@@ -158,6 +177,12 @@ func (e *Engine) Execute(ctx context.Context, runID string) error {
 	// tightened since, and a validly signed graph must still be safe.
 	if err := ValidateForRun(wf.Definition); err != nil {
 		return e.fail(ctx, run, "", fmt.Errorf("workflow failed validation: %w", err))
+	}
+	var identity []string
+	if e.EnforceRunIdentity {
+		if identity, err = e.runIdentity(ctx, wf); err != nil {
+			return e.fail(ctx, run, "", fmt.Errorf("run identity: %w", err))
+		}
 	}
 	order, err := TopoSort(wf.Definition)
 	if err != nil {
@@ -207,6 +232,11 @@ func (e *Engine) Execute(ctx context.Context, runID string) error {
 			}
 		}
 		node := nodes[id]
+		if e.EnforceRunIdentity {
+			if err := checkNodePerms(identity, node); err != nil {
+				return e.fail(ctx, run, id, err)
+			}
+		}
 		paused, halted, err := e.runStep(ctx, run, node, wf.Definition)
 		if err != nil {
 			return e.fail(ctx, run, id, err)
@@ -293,6 +323,9 @@ func (e *Engine) runStep(ctx context.Context, run *model.Run, node model.Node, d
 	if res.Gate != nil {
 		ap := &model.Approval{ID: uuid.NewString(), RunID: run.ID, NodeID: node.ID, Title: res.Gate.Title,
 			Summary: res.Gate.Summary, Context: res.Gate.Context, Status: model.ApprovalPending, CreatedAt: e.now().UTC()}
+		if err := e.sealApproval(ap); err != nil {
+			return false, false, err
+		}
 		if err := e.store.CreateApproval(ctx, ap); err != nil {
 			return false, false, err
 		}
@@ -333,7 +366,37 @@ func (e *Engine) fail(ctx context.Context, run *model.Run, nodeID string, cause 
 
 func (e *Engine) save(ctx context.Context, run *model.Run) error {
 	run.UpdatedAt = e.now().UTC()
+	if err := e.sealRun(run); err != nil {
+		return err
+	}
 	return e.store.UpdateRun(ctx, run)
+}
+
+// Requeue resets an interrupted run (API restart) and resumes it. The seal
+// is verified first; tampered runs are not resumed.
+func (e *Engine) Requeue(ctx context.Context, runID string) error {
+	l := e.runLock(runID)
+	l.Lock()
+	run, err := e.store.GetRun(ctx, runID)
+	if err == nil {
+		err = e.checkRun(run)
+	}
+	if err != nil {
+		l.Unlock()
+		return err
+	}
+	for _, s := range run.Steps {
+		if s.Status == model.StatusRunning {
+			s.Status = model.StatusPending // re-execute the interrupted step
+		}
+	}
+	run.Status = model.StatusPending
+	err = e.save(ctx, run)
+	l.Unlock()
+	if err == nil {
+		e.Go(run.ID)
+	}
+	return err
 }
 
 // ErrHumanRequired is returned when an approval is attempted without a human actor.
@@ -361,6 +424,10 @@ func (e *Engine) Decide(ctx context.Context, approvalID string, approve bool, by
 		l.Unlock()
 		return nil, err
 	}
+	if err := e.checkApproval(ap); err != nil {
+		l.Unlock()
+		return nil, err
+	}
 	if ap.Status != model.ApprovalPending {
 		l.Unlock()
 		return nil, ErrAlreadyDecided
@@ -370,11 +437,14 @@ func (e *Engine) Decide(ctx context.Context, approvalID string, approve bool, by
 		return nil, ErrSHAMismatch
 	}
 	run, err := e.store.GetRun(ctx, ap.RunID)
+	if err == nil {
+		err = e.checkRun(run)
+	}
 	if err != nil {
 		l.Unlock()
 		return nil, err
 	}
-	now := e.now().UTC()
+	now := e.now().UTC().Truncate(time.Microsecond)
 	ap.DecidedAt, ap.DecidedBy, ap.Comment = &now, by, comment
 	st := run.Steps[ap.NodeID]
 	if approve {
@@ -396,6 +466,10 @@ func (e *Engine) Decide(ctx context.Context, approvalID string, approve bool, by
 				s.Status = model.StatusSkipped
 			}
 		}
+	}
+	if err := e.sealApproval(ap); err != nil {
+		l.Unlock()
+		return nil, err
 	}
 	if err := e.store.UpdateApproval(ctx, ap); err != nil {
 		l.Unlock()
@@ -422,6 +496,9 @@ func (e *Engine) Cancel(ctx context.Context, runID string) error {
 	l.Lock()
 	defer l.Unlock()
 	run, err := e.store.GetRun(ctx, runID)
+	if err == nil {
+		err = e.checkRun(run)
+	}
 	if err != nil {
 		return err
 	}

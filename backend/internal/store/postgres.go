@@ -60,14 +60,14 @@ func (p *Postgres) Close()                         { p.pool.Close() }
 // ---- workflows ----
 
 func (p *Postgres) CreateWorkflow(ctx context.Context, w *model.Workflow) error {
-	_, err := p.pool.Exec(ctx, `INSERT INTO workflows (id,name,description,template,definition,signature,signing_key_id,enabled,created_at,updated_at,owner_id,published_at,published_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`, w.ID, w.Name, w.Description, w.Template, js(w.Definition), w.Signature, w.SigningKeyID, w.Enabled, w.CreatedAt, w.UpdatedAt, w.OwnerID, w.PublishedAt, w.PublishedBy)
+	_, err := p.pool.Exec(ctx, `INSERT INTO workflows (id,name,description,template,definition,signature,signing_key_id,enabled,created_at,updated_at,owner_id,published_at,published_by,publication)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, w.ID, w.Name, w.Description, w.Template, js(w.Definition), w.Signature, w.SigningKeyID, w.Enabled, w.CreatedAt, w.UpdatedAt, w.OwnerID, w.PublishedAt, w.PublishedBy, pubJSON(w.Publication))
 	return mapErr(err)
 }
 
 func (p *Postgres) UpdateWorkflow(ctx context.Context, w *model.Workflow) error {
-	ct, err := p.pool.Exec(ctx, `UPDATE workflows SET name=$2,description=$3,definition=$4,signature=$5,signing_key_id=$6,enabled=$7,updated_at=$8,published_at=$9,published_by=$10 WHERE id=$1`,
-		w.ID, w.Name, w.Description, js(w.Definition), w.Signature, w.SigningKeyID, w.Enabled, w.UpdatedAt, w.PublishedAt, w.PublishedBy)
+	ct, err := p.pool.Exec(ctx, `UPDATE workflows SET name=$2,description=$3,definition=$4,signature=$5,signing_key_id=$6,enabled=$7,updated_at=$8,published_at=$9,published_by=$10,publication=$11 WHERE id=$1`,
+		w.ID, w.Name, w.Description, js(w.Definition), w.Signature, w.SigningKeyID, w.Enabled, w.UpdatedAt, w.PublishedAt, w.PublishedBy, pubJSON(w.Publication))
 	if err != nil {
 		return mapErr(err)
 	}
@@ -77,13 +77,26 @@ func (p *Postgres) UpdateWorkflow(ctx context.Context, w *model.Workflow) error 
 	return nil
 }
 
-const wfCols = `id,name,description,template,definition,signature,signing_key_id,enabled,created_at,updated_at,owner_id,published_at,published_by`
+const wfCols = `id,name,description,template,definition,signature,signing_key_id,enabled,created_at,updated_at,owner_id,published_at,published_by,publication`
+
+func pubJSON(p *model.Publication) any {
+	if p == nil {
+		return nil
+	}
+	return js(p)
+}
 
 func scanWorkflow(row pgx.Row) (*model.Workflow, error) {
 	var w model.Workflow
-	var def []byte
-	if err := row.Scan(&w.ID, &w.Name, &w.Description, &w.Template, &def, &w.Signature, &w.SigningKeyID, &w.Enabled, &w.CreatedAt, &w.UpdatedAt, &w.OwnerID, &w.PublishedAt, &w.PublishedBy); err != nil {
+	var def, pub []byte
+	if err := row.Scan(&w.ID, &w.Name, &w.Description, &w.Template, &def, &w.Signature, &w.SigningKeyID, &w.Enabled, &w.CreatedAt, &w.UpdatedAt, &w.OwnerID, &w.PublishedAt, &w.PublishedBy, &pub); err != nil {
 		return nil, mapErr(err)
+	}
+	if len(pub) > 0 && string(pub) != "null" {
+		w.Publication = &model.Publication{}
+		if err := json.Unmarshal(pub, w.Publication); err != nil {
+			return nil, err
+		}
 	}
 	if err := json.Unmarshal(def, &w.Definition); err != nil {
 		return nil, err
@@ -126,14 +139,14 @@ func (p *Postgres) DeleteWorkflow(ctx context.Context, id string) error {
 // ---- runs ----
 
 func (p *Postgres) CreateRun(ctx context.Context, r *model.Run) error {
-	_, err := p.pool.Exec(ctx, `INSERT INTO runs (id,workflow_id,status,input,steps,error,meta,created_at,updated_at,started_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, r.ID, r.WorkflowID, r.Status, js(r.Input), js(r.Steps), r.Error, js(r.Meta), r.CreatedAt, r.UpdatedAt, r.StartedBy)
+	_, err := p.pool.Exec(ctx, `INSERT INTO runs (id,workflow_id,status,input,steps,error,meta,created_at,updated_at,started_by,seal)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, r.ID, r.WorkflowID, r.Status, js(r.Input), js(r.Steps), r.Error, js(r.Meta), r.CreatedAt, r.UpdatedAt, r.StartedBy, r.Seal)
 	return mapErr(err)
 }
 
 func (p *Postgres) UpdateRun(ctx context.Context, r *model.Run) error {
-	ct, err := p.pool.Exec(ctx, `UPDATE runs SET status=$2,steps=$3,error=$4,meta=$5,updated_at=$6 WHERE id=$1`,
-		r.ID, r.Status, js(r.Steps), r.Error, js(r.Meta), r.UpdatedAt)
+	ct, err := p.pool.Exec(ctx, `UPDATE runs SET status=$2,steps=$3,error=$4,meta=$5,updated_at=$6,seal=$7 WHERE id=$1`,
+		r.ID, r.Status, js(r.Steps), r.Error, js(r.Meta), r.UpdatedAt, r.Seal)
 	if err != nil {
 		return err
 	}
@@ -143,12 +156,12 @@ func (p *Postgres) UpdateRun(ctx context.Context, r *model.Run) error {
 	return nil
 }
 
-const runCols = `id,workflow_id,status,input,steps,error,meta,created_at,updated_at,started_by`
+const runCols = `id,workflow_id,status,input,steps,error,meta,created_at,updated_at,started_by,seal`
 
 func scanRun(row pgx.Row) (*model.Run, error) {
 	var r model.Run
 	var input, steps, meta []byte
-	if err := row.Scan(&r.ID, &r.WorkflowID, &r.Status, &input, &steps, &r.Error, &meta, &r.CreatedAt, &r.UpdatedAt, &r.StartedBy); err != nil {
+	if err := row.Scan(&r.ID, &r.WorkflowID, &r.Status, &input, &steps, &r.Error, &meta, &r.CreatedAt, &r.UpdatedAt, &r.StartedBy, &r.Seal); err != nil {
 		return nil, mapErr(err)
 	}
 	_ = json.Unmarshal(input, &r.Input)
@@ -213,14 +226,14 @@ func (p *Postgres) ListLogs(ctx context.Context, runID string, afterID int64, li
 // ---- approvals ----
 
 func (p *Postgres) CreateApproval(ctx context.Context, a *model.Approval) error {
-	_, err := p.pool.Exec(ctx, `INSERT INTO approvals (id,run_id,node_id,title,summary,context,status,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-		a.ID, a.RunID, a.NodeID, a.Title, a.Summary, js(a.Context), a.Status, a.CreatedAt)
+	_, err := p.pool.Exec(ctx, `INSERT INTO approvals (id,run_id,node_id,title,summary,context,status,created_at,seal) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		a.ID, a.RunID, a.NodeID, a.Title, a.Summary, js(a.Context), a.Status, a.CreatedAt, a.Seal)
 	return mapErr(err)
 }
 
 func (p *Postgres) UpdateApproval(ctx context.Context, a *model.Approval) error {
-	ct, err := p.pool.Exec(ctx, `UPDATE approvals SET status=$2,decided_by=$3,comment=$4,decided_at=$5 WHERE id=$1`,
-		a.ID, a.Status, a.DecidedBy, a.Comment, a.DecidedAt)
+	ct, err := p.pool.Exec(ctx, `UPDATE approvals SET status=$2,decided_by=$3,comment=$4,decided_at=$5,seal=$6 WHERE id=$1 AND status='pending'`,
+		a.ID, a.Status, a.DecidedBy, a.Comment, a.DecidedAt, a.Seal)
 	if err != nil {
 		return err
 	}
@@ -230,12 +243,12 @@ func (p *Postgres) UpdateApproval(ctx context.Context, a *model.Approval) error 
 	return nil
 }
 
-const apCols = `id,run_id,node_id,title,summary,context,status,decided_by,comment,created_at,decided_at`
+const apCols = `id,run_id,node_id,title,summary,context,status,decided_by,comment,created_at,decided_at,seal`
 
 func scanApproval(row pgx.Row) (*model.Approval, error) {
 	var a model.Approval
 	var c []byte
-	if err := row.Scan(&a.ID, &a.RunID, &a.NodeID, &a.Title, &a.Summary, &c, &a.Status, &a.DecidedBy, &a.Comment, &a.CreatedAt, &a.DecidedAt); err != nil {
+	if err := row.Scan(&a.ID, &a.RunID, &a.NodeID, &a.Title, &a.Summary, &c, &a.Status, &a.DecidedBy, &a.Comment, &a.CreatedAt, &a.DecidedAt, &a.Seal); err != nil {
 		return nil, mapErr(err)
 	}
 	_ = json.Unmarshal(c, &a.Context)

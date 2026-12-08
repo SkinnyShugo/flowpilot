@@ -173,14 +173,37 @@ func (m *Memory) CreateApproval(_ context.Context, a *model.Approval) error {
 	return nil
 }
 
+// UpdateApproval mirrors Postgres: only pending rows change, and only the
+// decision columns (context/identity are immutable).
 func (m *Memory) UpdateApproval(_ context.Context, a *model.Approval) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, ok := m.approvals[a.ID]; !ok {
+	cur, ok := m.approvals[a.ID]
+	if !ok || cur.Status != model.ApprovalPending {
 		return ErrNotFound
 	}
-	m.approvals[a.ID] = clone(*a)
+	n := clone(*a)
+	cur.Status, cur.DecidedBy, cur.Comment, cur.DecidedAt, cur.Seal = n.Status, n.DecidedBy, n.Comment, n.DecidedAt, n.Seal
+	m.approvals[a.ID] = cur
 	return nil
+}
+
+// TamperApproval / TamperRun simulate a database writer in tests (they
+// bypass every application rule on purpose).
+func (m *Memory) TamperApproval(id string, f func(*model.Approval)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a := m.approvals[id]
+	f(&a)
+	m.approvals[id] = a
+}
+
+func (m *Memory) TamperRun(id string, f func(*model.Run)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.runs[id]
+	f(&r)
+	m.runs[id] = r
 }
 
 func (m *Memory) GetApproval(_ context.Context, id string) (*model.Approval, error) {

@@ -382,8 +382,25 @@ func (s *Server) publishWorkflow(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, 422, err.Error())
 		return
 	}
-	now := time.Now().UTC()
+	// The publisher must hold every permission the graph's nodes need; the
+	// run identity is a frozen snapshot of the DELEGABLE subset only.
+	need := engine.GraphPerms(wf.Definition)
+	for _, perm := range need {
+		if !slices.Contains(p.Permissions, perm) {
+			errJSON(w, 403, "forbidden: publishing this workflow requires "+perm)
+			return
+		}
+	}
+	var frozen []string
+	for _, perm := range engine.Delegable {
+		if slices.Contains(p.Permissions, perm) {
+			frozen = append(frozen, perm)
+		}
+	}
+	slices.Sort(frozen)
+	now := time.Now().UTC().Truncate(time.Second)
 	wf.Enabled, wf.PublishedAt, wf.PublishedBy, wf.UpdatedAt = true, &now, p.Subject, now
+	wf.Publication = &model.Publication{By: p.Subject, Perms: frozen, At: now, ExpiresAt: now.Add(engine.PublicationTTL)}
 	if err := s.Signer.SignWorkflow(wf); err != nil {
 		errJSON(w, 500, "signing failed")
 		return
@@ -422,6 +439,12 @@ func (s *Server) deleteWorkflow(w http.ResponseWriter, r *http.Request) {
 	}
 	if !canModify(principal(r), wf) {
 		errJSON(w, 403, "forbidden: not the owner of this workflow")
+		return
+	}
+	// Run history (approvals, logs, audit) is append-only evidence: a
+	// workflow that has runs can be unpublished, not deleted.
+	if runs, err := s.Store.ListRuns(r.Context(), wf.ID, 1); err == nil && len(runs) > 0 {
+		errJSON(w, 409, "workflow has run history; unpublish it instead of deleting")
 		return
 	}
 	if err := s.Store.DeleteWorkflow(r.Context(), wf.ID); err != nil {
@@ -656,6 +679,25 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, 200, ap)
 	}
+}
+
+// webhookGate is the GatedEnqueuer check for machine-started runs.
+func (s *Server) webhookGate(ctx context.Context, wf *model.Workflow) error {
+	if wf.PublishedAt == nil || wf.Publication == nil {
+		return errors.New("workflow is not published")
+	}
+	if s.Signer != nil {
+		if err := s.Signer.VerifyWorkflow(wf); err != nil {
+			return err
+		}
+	}
+	if err := engine.ValidateForRun(wf.Definition); err != nil {
+		return err
+	}
+	if !slices.Contains(wf.Publication.Perms, string(auth.PermWorkflowsRun)) {
+		return errors.New("publication does not delegate workflows:run")
+	}
+	return nil
 }
 
 // approvalNode loads the approval's node from the (signature-verified)
@@ -895,6 +937,15 @@ func (s *Server) sentryWebhook(w http.ResponseWriter, r *http.Request) {
 	wf, err := s.Store.GetWorkflow(r.Context(), wfID)
 	if err != nil || !wf.Enabled {
 		errJSON(w, http.StatusNotFound, "workflow not found")
+		return
+	}
+	// Gated enqueue (after HMAC): only a published, signature-valid graph
+	// with a valid run identity that passes fresh validation can be started
+	// by the webhook; otherwise nothing is enqueued and the nonce is not
+	// consumed, so Sentry's retry works once a human publishes.
+	if err := s.webhookGate(r.Context(), wf); err != nil {
+		s.Log.Warn("webhook refused by gate", "workflow", wf.ID, "err", err)
+		errJSON(w, http.StatusServiceUnavailable, "could not start run")
 		return
 	}
 	nonce := ""

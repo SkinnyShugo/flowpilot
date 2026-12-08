@@ -376,8 +376,10 @@ func TestSecWebhookHardening(t *testing.T) {
 	if rec := f.do(t, "POST", "/webhooks/sentry/wf-x", "", body, hdr("r2")...); rec.Code != 503 {
 		t.Fatalf("unpublished start: %d", rec.Code)
 	}
-	now := time.Now()
-	wf.PublishedAt = &now
+	if runs, _ := f.store.ListRuns(context.Background(), "wf-x", 10); len(runs) != 0 {
+		t.Fatalf("gate let an unpublished graph enqueue %d runs", len(runs))
+	}
+	f.publishForTest(t, wf)
 	_ = f.store.UpdateWorkflow(context.Background(), wf)
 	if rec := f.do(t, "POST", "/webhooks/sentry/wf-x", "", body, hdr("r2")...); rec.Code != 202 {
 		t.Fatalf("retry after fix: %d %s", rec.Code, rec.Body)

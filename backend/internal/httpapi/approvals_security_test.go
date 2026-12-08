@@ -126,10 +126,12 @@ func TestSecPRBoundApprovalUsesLiveVCSFacts(t *testing.T) {
 	f := newFixture(t)
 	admin := token(t, auth.RoleAdmin)
 	ap := f.gateRun(t, admin, map[string]any{"kind": "staging"})
-	ap.Context["repo"], ap.Context["prNumber"], ap.Context["commitSha"] = "o/r", float64(7), "abc123"
-	if err := f.store.UpdateApproval(context.Background(), ap); err != nil {
-		t.Fatal(err)
-	}
+	// Bind the gate to PR o/r#7 the way a sentry.pr stage would (and re-seal,
+	// as the engine does when it creates the gate).
+	f.store.TamperApproval(ap.ID, func(a *model.Approval) {
+		a.Context["repo"], a.Context["prNumber"], a.Context["commitSha"] = "o/r", float64(7), "abc123"
+		f.eng.SealForTest(a)
+	})
 	appr := token(t, auth.RoleApprover) // user-approver@example.com
 	body := map[string]any{"decision": "approve", "commitSha": "abc123"}
 	if code, _ := decide(f, t, ap.ID, appr, body); code != 503 {
@@ -155,8 +157,7 @@ func TestSecApprovalPolicyNotTakenFromRow(t *testing.T) {
 	f := newFixture(t)
 	admin := token(t, auth.RoleAdmin)
 	ap := f.gateRun(t, admin, map[string]any{"minRole": "admin"})
-	ap.Context["minRole"] = "viewer" // DB edit
-	_ = f.store.UpdateApproval(context.Background(), ap)
+	f.store.TamperApproval(ap.ID, func(a *model.Approval) { a.Context["minRole"] = "viewer" }) // DB edit
 	if code, _ := decide(f, t, ap.ID, token(t, auth.RoleApprover), map[string]any{"decision": "approve"}); code != 403 {
 		t.Fatalf("row edit widened reviewers: %d", code)
 	}
