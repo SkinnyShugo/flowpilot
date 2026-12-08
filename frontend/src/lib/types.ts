@@ -1,5 +1,5 @@
 // Mirrors backend/internal/model. Keep in sync.
-export type NodeType = 'trigger' | 'validate' | 'action' | 'ai_process' | 'if_else' | 'approval' | 'notify'
+export type NodeType = 'trigger' | 'validate' | 'identify' | 'action' | 'ai_process' | 'ai_task' | 'if_else' | 'approval' | 'notify'
 
 export interface FlowNode {
   id: string

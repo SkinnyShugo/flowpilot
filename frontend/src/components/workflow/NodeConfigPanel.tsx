@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/badge'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { NODE_META } from '@/lib/nodeMeta'
 import type { FlowNode, Provider } from '@/lib/types'
+import { validateNodeConfig } from './schemas'
 
 const OPERATORS = ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'contains', 'in', 'truthy', 'falsy', 'exists']
 
@@ -19,16 +20,23 @@ interface Props {
   onChange: (n: FlowNode) => void
   onDelete: () => void
   onClose: () => void
+  serverError?: string
 }
 
-export function NodeConfigPanel({ node, handlers, providers, onChange, onDelete, onClose }: Props) {
+function Err({ msg, id }: { msg?: string; id?: string }) {
+  return msg ? <p id={id} role="alert" className="text-destructive text-[11px]">{msg}</p> : null
+}
+
+export function NodeConfigPanel({ node, handlers, providers, onChange, onDelete, onClose, serverError }: Props) {
   const meta = NODE_META[node.type]
   const cfg = node.config ?? {}
   const set = (k: string, v: unknown) => onChange({ ...node, config: { ...cfg, [k]: v } })
   const [field, setField] = useState('')
   const [raw, setRaw] = useState(() => JSON.stringify(cfg, null, 2))
   const [rawErr, setRawErr] = useState('')
-  const required = (cfg.required as string[]) ?? []
+  const errs = validateNodeConfig(node)
+  const listKey = node.type === 'identify' ? 'fields' : 'required'
+  const required = (cfg[listKey] as string[]) ?? []
   const actionHandlers = handlers.filter((h) => h.includes('.'))
 
   return (
@@ -40,6 +48,7 @@ export function NodeConfigPanel({ node, handlers, providers, onChange, onDelete,
       </div>
       <div className="flex-1 space-y-5 overflow-y-auto p-4 text-sm">
         <p className="text-muted-foreground text-xs">{meta.description}</p>
+        {serverError && <div role="alert" className="border-destructive/40 bg-destructive/5 text-destructive rounded-lg border p-2 text-xs">Server: {serverError}</div>}
         <div className="space-y-1.5">
           <Label htmlFor="node-name">Name</Label>
           <Input id="node-name" value={node.name} onChange={(e) => onChange({ ...node, name: e.target.value })} placeholder={node.id} />
@@ -58,20 +67,21 @@ export function NodeConfigPanel({ node, handlers, providers, onChange, onDelete,
           </div>
         )}
 
-        {node.type === 'validate' && (
+        {(node.type === 'validate' || node.type === 'identify') && (
           <div className="space-y-2">
-            <Label>Validation rules: required fields</Label>
+            <Label>{node.type === 'validate' ? 'Validation rules: required fields' : 'Identity fields to extract'}</Label>
             <div className="flex flex-wrap gap-1.5">
               {required.map((f) => (
                 <Badge key={f} variant="secondary" className="gap-1">{f}
-                  <button aria-label={`Remove ${f}`} onClick={() => set('required', required.filter((x) => x !== f))}><X className="size-3" /></button>
+                  <button aria-label={`Remove ${f}`} onClick={() => set(listKey, required.filter((x) => x !== f))}><X className="size-3" /></button>
                 </Badge>
               ))}
             </div>
-            <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); const f = field.trim(); if (f && !required.includes(f)) set('required', [...required, f]); setField('') }}>
-              <Input value={field} onChange={(e) => setField(e.target.value)} placeholder="e.g. email" />
+            <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); const f = field.trim(); if (f && !required.includes(f)) set(listKey, [...required, f]); setField('') }}>
+              <Input aria-label="Field name" value={field} onChange={(e) => setField(e.target.value)} placeholder="e.g. email" />
               <Button type="submit" variant="outline">Add</Button>
             </form>
+            <Err msg={errs[listKey]} />
           </div>
         )}
 
@@ -80,7 +90,8 @@ export function NodeConfigPanel({ node, handlers, providers, onChange, onDelete,
             <p className="text-xs font-medium">Condition</p>
             <div className="space-y-1.5">
               <Label htmlFor="cond-path">Path</Label>
-              <Input id="cond-path" className="font-mono" value={String(cfg.path ?? '')} onChange={(e) => set('path', e.target.value)} placeholder="$input.type or nodeId.field" />
+              <Input id="cond-path" className="font-mono" value={String(cfg.path ?? '')} onChange={(e) => set('path', e.target.value)} placeholder="$input.type or nodeId.field" aria-invalid={!!errs.path} />
+              <Err msg={errs.path} />
             </div>
             <div className="space-y-1.5">
               <Label>Operator</Label>
@@ -100,7 +111,7 @@ export function NodeConfigPanel({ node, handlers, providers, onChange, onDelete,
           </div>
         )}
 
-        {node.type === 'ai_process' && (
+        {(node.type === 'ai_process' || node.type === 'ai_task') && (
           <>
             <div className="space-y-1.5">
               <Label>Provider</Label>
@@ -122,7 +133,8 @@ export function NodeConfigPanel({ node, handlers, providers, onChange, onDelete,
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="ai-prompt">Prompt</Label>
-              <Textarea id="ai-prompt" rows={6} className="font-mono text-xs" value={String(cfg.prompt ?? '')} onChange={(e) => set('prompt', e.target.value)} placeholder="Use {{$input.field}} or {{nodeId.field}}" />
+              <Textarea id="ai-prompt" rows={6} className="font-mono text-xs" value={String(cfg.prompt ?? '')} onChange={(e) => set('prompt', e.target.value)} placeholder="Use {{$input.field}} or {{nodeId.field}}" aria-invalid={!!errs.prompt} />
+              <Err msg={errs.prompt} />
             </div>
             <div className="flex items-center justify-between"><Label htmlFor="ai-json">JSON output</Label><Switch id="ai-json" checked={cfg.json === true} onCheckedChange={(v) => set('json', v)} /></div>
             <p className="text-muted-foreground text-[11px]">Model output is untrusted data. Gate side effects behind Validate / If-Else / Approval nodes.</p>
@@ -131,7 +143,7 @@ export function NodeConfigPanel({ node, handlers, providers, onChange, onDelete,
 
         {(node.type === 'approval' || node.type === 'notify') && (
           <>
-            <div className="space-y-1.5"><Label htmlFor="c-title">Title</Label><Input id="c-title" value={String(cfg.title ?? '')} onChange={(e) => set('title', e.target.value)} /></div>
+            <div className="space-y-1.5"><Label htmlFor="c-title">Title</Label><Input id="c-title" value={String(cfg.title ?? '')} onChange={(e) => set('title', e.target.value)} aria-invalid={!!errs.title} /><Err msg={errs.title} /></div>
             <div className="space-y-1.5">
               <Label htmlFor="c-body">{node.type === 'approval' ? 'Summary' : 'Message'}</Label>
               <Textarea id="c-body" rows={4} value={String(cfg[node.type === 'approval' ? 'summary' : 'message'] ?? '')} onChange={(e) => set(node.type === 'approval' ? 'summary' : 'message', e.target.value)} />
@@ -148,6 +160,7 @@ export function NodeConfigPanel({ node, handlers, providers, onChange, onDelete,
           }}>Apply</Button>
         </details>
       </div>
+      {errs._ && <Err msg={errs._} />}
       {node.type !== 'trigger' && (
         <div className="border-t p-3"><Button variant="destructive" size="sm" className="w-full" onClick={onDelete}><Trash2 />Delete node</Button></div>
       )}

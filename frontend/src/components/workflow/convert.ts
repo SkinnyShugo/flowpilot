@@ -1,7 +1,13 @@
 import type { Edge, Node } from '@xyflow/react'
 import type { Definition, FlowNode, NodeType } from '@/lib/types'
+import { validateNodeConfig } from './schemas'
 
-export type FPNodeData = { node: FlowNode; status?: string }
+export type FPNodeData = { node: FlowNode; status?: string; error?: string }
+
+/** Orange, animated connections (Opero style). */
+export const EDGE_STYLE = { type: 'smoothstep', animated: true, style: { stroke: 'var(--color-orange-500)', strokeWidth: 2 } } as const
+
+export const DND_MIME = 'application/x-flowpilot-node'
 export type FPNode = Node<FPNodeData, 'fp'>
 
 export function toFlow(def: Definition, statuses: Record<string, string> = {}): { nodes: FPNode[]; edges: Edge[] } {
@@ -13,8 +19,8 @@ export function toFlow(def: Definition, statuses: Record<string, string> = {}): 
       target: e.to,
       sourceHandle: e.branch ?? null,
       label: e.branch,
-      type: 'smoothstep',
-      animated: statuses[e.from] === 'running',
+      ...EDGE_STYLE,
+      animated: statuses[e.from] === 'running' || EDGE_STYLE.animated,
     })),
   }
 }
@@ -36,6 +42,8 @@ export function newNode(type: NodeType, existing: string[], position: { x: numbe
     validate: { required: [] },
     if_else: { path: '$input.', operator: 'eq', value: '' },
     ai_process: { prompt: '', json: false },
+    ai_task: { prompt: '', json: true },
+    identify: { fields: ['name', 'email'] },
     approval: { title: 'Review required', summary: '' },
     notify: { title: '', message: '' },
   }
@@ -51,7 +59,9 @@ export function lint(def: Definition): string[] {
   for (const n of def.nodes.filter((n) => n.type === 'if_else')) {
     const out = def.edges.filter((e) => e.from === n.id)
     if (out.some((e) => !e.branch)) errs.push(`${n.id}: If/Else edges must leave from the true or false handle`)
-    if (!(n.config?.path as string)?.trim()) errs.push(`${n.id}: set a condition path`)
+  }
+  for (const n of def.nodes) {
+    for (const [k, m] of Object.entries(validateNodeConfig(n))) errs.push(`${n.id}: ${k === '_' ? '' : k + ' — '}${m}`)
   }
   return errs
 }
