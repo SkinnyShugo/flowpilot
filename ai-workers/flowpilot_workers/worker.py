@@ -1,8 +1,9 @@
 """Redis Streams worker loop.
 
-Consumes signed jobs from `flowpilot:jobs` (consumer group
-`flowpilot-workers`), verifies HMAC + freshness + nonce, runs the handler,
-and pushes a signed result to `flowpilot:result:<job_id>`.
+Consumes signed jobs from the tenant's stream `flowpilot:jobs:<tenant>`
+(consumer group `flowpilot-workers`), verifies HMAC + freshness + nonce, runs
+the handler, and pushes a result signed with this worker's scoped key (or the
+shared key in dev) to `flowpilot:result:<job_id>`.
 
 Run: python -m flowpilot_workers.worker
 """
@@ -21,10 +22,10 @@ import redis
 
 from .crypto import Keyring
 from .handlers import handle
-from .jobauth import JobAuth, JobAuthError, RedisNonces
+from .jobauth import JobAuth, JobAuthError, RedisNonces, ResultSigner
 from .models import Job, Result
 
-STREAM, GROUP = "flowpilot:jobs", "flowpilot-workers"
+STREAM_PREFIX, GROUP = "flowpilot:jobs:", "flowpilot-workers"
 RESULT_PREFIX, RESULT_TTL = "flowpilot:result:", 3600
 
 
@@ -47,7 +48,8 @@ def setup_logging() -> logging.Logger:
     return logging.getLogger("flowpilot.worker")
 
 
-def process(r: "redis.Redis", auth: JobAuth, keyring: Keyring, fields: dict, log: logging.Logger) -> None:
+def process(r: "redis.Redis", auth: JobAuth, keyring: Keyring, fields: dict, log: logging.Logger,
+            signer: "ResultSigner | None" = None, tenant: str = "default") -> None:
     raw = fields.get(b"msg") or fields.get("msg")
     try:
         payload = auth.verify(json.loads(raw))
@@ -55,9 +57,16 @@ def process(r: "redis.Redis", auth: JobAuth, keyring: Keyring, fields: dict, log
         log.warning("rejected job message: %s", e)  # never echo the message body
         return
     job = Job.model_validate_json(payload)
+    if (job.tenant or "default") != tenant:
+        log.warning("rejected job for another tenant", extra={"job_id": job.id})
+        return
     log.info("job received", extra={"job_id": job.id, "job_type": job.type, "actor": job.actor})
     res: Result = handle(job, keyring)
-    signed = auth.sign(res.model_dump_json())
+    if signer is not None:
+        res.worker_id = signer.worker_id
+        signed = signer.sign(res.model_dump_json())
+    else:  # dev / legacy shared-key mode
+        signed = auth.sign(res.model_dump_json())
     key = RESULT_PREFIX + job.id
     pipe = r.pipeline()
     pipe.rpush(key, json.dumps(signed))
@@ -74,8 +83,15 @@ def main() -> None:
     r = redis.Redis.from_url(os.environ.get("REDIS_URL", "redis://localhost:6379/0"),
                              socket_timeout=30, socket_connect_timeout=10, health_check_interval=30)
     auth = JobAuth(hmac_key, RedisNonces(r))
+    tenant = os.environ.get("FLOWPILOT_TENANT", "default")
+    stream = STREAM_PREFIX + tenant
+    signer = None
+    if os.environ.get("FLOWPILOT_WORKER_ID"):
+        signer = ResultSigner(os.environ["FLOWPILOT_WORKER_ID"], base64.b64decode(os.environ.get("FLOWPILOT_WORKER_KEY", "")))
+    else:
+        log.warning("FLOWPILOT_WORKER_ID not set: signing results with the shared key (dev only)")
     try:
-        r.xgroup_create(STREAM, GROUP, id="0", mkstream=True)
+        r.xgroup_create(stream, GROUP, id="0", mkstream=True)
     except redis.ResponseError as e:
         if "BUSYGROUP" not in str(e):
             raise
@@ -91,7 +107,7 @@ def main() -> None:
     log.info("worker started", extra={"job_type": consumer})
     while not stop:
         try:
-            resp = r.xreadgroup(GROUP, consumer, {STREAM: ">"}, count=1, block=5000)
+            resp = r.xreadgroup(GROUP, consumer, {stream: ">"}, count=1, block=5000)
         except (redis.ConnectionError, redis.TimeoutError) as e:
             log.warning("redis read failed, retrying: %s", type(e).__name__)
             time.sleep(2)
@@ -99,9 +115,9 @@ def main() -> None:
         for _stream, messages in resp or []:
             for msg_id, fields in messages:
                 try:
-                    process(r, auth, keyring, fields, log)
+                    process(r, auth, keyring, fields, log, signer, tenant)
                 finally:
-                    r.xack(STREAM, GROUP, msg_id)
+                    r.xack(stream, GROUP, msg_id)
     log.info("worker stopped")
 
 

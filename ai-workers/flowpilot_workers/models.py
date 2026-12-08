@@ -26,6 +26,7 @@ class Job(BaseModel):
     sealed: str = Field(default="", repr=False)
     # Who initiated the run ("user:<id>" | "system:<component>"), for audit logs.
     actor: str = ""
+    tenant: str = ""
 
 
 class Result(BaseModel):
@@ -34,3 +35,4 @@ class Result(BaseModel):
     output: Dict[str, Any] = Field(default_factory=dict)
     sealed_output: str = Field(default="", repr=False)  # AAD "result:<job_id>"
     error: str = ""
+    worker_id: str = ""

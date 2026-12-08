@@ -62,6 +62,7 @@ class JobAuth:
         ts, nonce = str(int(self._now())), secrets.token_hex(16)
         return {"payload": payload, "ts": ts, "nonce": nonce, "sig": self._mac(ts, nonce, payload)}
 
+
     def verify(self, msg: dict) -> str:
         try:
             payload, ts, nonce, sig = msg["payload"], msg["ts"], msg["nonce"], msg["sig"]
@@ -78,3 +79,29 @@ class JobAuth:
         if self._nonces is not None and not self._nonces.remember(nonce, 2 * MAX_SKEW_SECONDS):
             raise JobAuthError("replayed nonce")
         return payload
+
+
+class ResultSigner:
+    """Signs results with this worker's OWN scoped key (``FLOWPILOT_WORKER_KEY``,
+    derived by ``fpctl worker-key``). The API verifies it against the worker's
+    tenant and job-type allow-list, so a worker cannot answer for another
+    worker, tenant or job type."""
+
+    def __init__(self, worker_id: str, key: bytes, now: Callable[[], float] = time.time) -> None:
+        if not worker_id or len(key) < 32:
+            raise JobAuthError("FLOWPILOT_WORKER_ID and a >= 32-byte FLOWPILOT_WORKER_KEY are required")
+        self.worker_id, self._key, self._now = worker_id, key, now
+
+    def __repr__(self) -> str:
+        return f"ResultSigner(worker_id={self.worker_id!r}, key=[REDACTED])"
+
+    def sign(self, payload: str) -> dict:
+        ts, nonce = str(int(self._now())), secrets.token_hex(16)
+        msg = f"fp-job:v1\n{ts}\n{nonce}\n{payload}".encode()
+        sig = hmac.new(self._key, msg, hashlib.sha256).hexdigest()
+        return {"payload": payload, "ts": ts, "nonce": nonce, "sig": sig, "kid": self.worker_id}
+
+
+def worker_key(master: bytes, tenant: str, worker_id: str) -> bytes:
+    """Same derivation as Go secrets.WorkerKey (used by tests and tooling)."""
+    return hmac.new(master, f"flowpilot:worker-key:v1\n{tenant}\n{worker_id}".encode(), hashlib.sha256).digest()
