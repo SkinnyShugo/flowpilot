@@ -6,10 +6,13 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Badge } from '@/components/ui/badge'
+import { Switch } from '@/components/ui/switch'
+import { useCan } from '@/lib/auth'
 import { PageHeader } from '@/components/layout/AppShell'
 import { api } from '@/lib/api'
 import { useAsync } from '@/lib/useAsync'
-import type { ProviderKind } from '@/lib/types'
+import type { LangChainStatus, ProviderKind } from '@/lib/types'
+import { langChainLabel } from '@/lib/langchain'
 
 export const KINDS: { kind: ProviderKind; label: string; local: boolean; base?: string; model: string; hint: string }[] = [
   { kind: 'openai_compatible', label: 'OpenAI-compatible (OpenAI, xAI, Groq, Together…)', local: false, base: 'https://api.openai.com/v1', model: 'gpt-4o-mini', hint: 'Any /v1/chat/completions endpoint. https required.' },
@@ -25,6 +28,8 @@ export default function Providers() {
   const meta = KINDS.find((k) => k.kind === kind)!
   const [form, setForm] = useState({ name: '', baseUrl: meta.base ?? '', defaultModel: meta.model, apiKey: '' })
   const [busy, setBusy] = useState('')
+  const [lc, setLc] = useState<Record<string, LangChainStatus | undefined>>({})
+  const canManage = useCan('providers:manage')
 
   const pick = (k: ProviderKind) => {
     const m = KINDS.find((x) => x.kind === k)!
@@ -41,7 +46,15 @@ export default function Providers() {
   }
   const test = async (id: string) => {
     setBusy(id)
-    try { const r = await api.testProvider(id); if (r.ok) toast.success('Connection OK'); else toast.error(r.error ?? 'Failed') } catch (e) { toast.error((e as Error).message) } finally { setBusy('') }
+    try {
+      const r = await api.testProvider(id)
+      setLc((m) => ({ ...m, [id]: r.result?.engines?.langchain }))
+      if (r.ok) toast.success('Connection OK'); else toast.error(r.error ?? 'Failed')
+    } catch (e) { toast.error((e as Error).message) } finally { setBusy('') }
+  }
+
+  const toggleLangChain = async (id: string, enabled: boolean) => {
+    try { await api.setProviderLangChain(id, enabled); toast.success(enabled ? 'LangChain engine allowed for this provider' : 'LangChain engine disabled'); list.reload() } catch (e) { toast.error((e as Error).message) }
   }
 
   return (
@@ -61,6 +74,14 @@ export default function Providers() {
                 </div>
                 {p.baseUrl && <p className="text-muted-foreground mt-3 truncate font-mono text-xs">{p.baseUrl}</p>}
                 <p className="mt-1 font-mono text-xs">{p.keyHint ? `key ${p.keyHint}` : 'no key'}</p>
+                <div className="mt-3 rounded-xl border p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor={`lc-${p.id}`} className="text-xs">LangChain engine <span className="text-muted-foreground">(optional)</span></Label>
+                    <Switch id={`lc-${p.id}`} aria-label={`LangChain engine ${p.name}`} checked={p.options?.langchain === true} disabled={!canManage}
+                      onCheckedChange={(v) => toggleLangChain(p.id, v)} />
+                  </div>
+                  {(() => { const l = langChainLabel(lc[p.id]); return <p data-testid={`lc-status-${p.id}`} className={`mt-1 text-[11px] ${l.ok ? 'text-emerald-700' : 'text-muted-foreground'}`}>{l.text}</p> })()}
+                </div>
                 <div className="mt-4 flex gap-2">
                   <Button size="sm" variant="outline" disabled={busy === p.id} onClick={() => test(p.id)}><PlugZap />{busy === p.id ? 'Testing…' : 'Test connection'}</Button>
                   <Button size="sm" variant="ghost" onClick={() => api.deleteProvider(p.id).then(list.reload).catch((e) => toast.error(e.message))} aria-label="Delete"><Trash2 /></Button>

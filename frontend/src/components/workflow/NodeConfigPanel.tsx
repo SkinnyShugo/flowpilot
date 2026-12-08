@@ -34,6 +34,17 @@ export function NodeConfigPanel({ node, handlers, providers, onChange, onDelete,
   const [field, setField] = useState('')
   const [raw, setRaw] = useState(() => JSON.stringify(cfg, null, 2))
   const [rawErr, setRawErr] = useState('')
+  const [toolsRaw, setToolsRaw] = useState(() => (Array.isArray(cfg.tools) ? JSON.stringify(cfg.tools, null, 2) : ''))
+  const [toolsErr, setToolsErr] = useState('')
+  const setTools = (v: string) => {
+    setToolsRaw(v)
+    if (!v.trim()) { setToolsErr(''); set('tools', undefined); return }
+    try {
+      const parsed: unknown = JSON.parse(v)
+      if (!Array.isArray(parsed)) throw new Error('must be a JSON array')
+      setToolsErr(''); set('tools', parsed)
+    } catch (e) { setToolsErr(`Tools: ${(e as Error).message}`) }
+  }
   const errs = validateNodeConfig(node)
   const listKey = node.type === 'identify' ? 'fields' : 'required'
   const required = (cfg[listKey] as string[]) ?? []
@@ -136,6 +147,32 @@ export function NodeConfigPanel({ node, handlers, providers, onChange, onDelete,
               <Textarea id="ai-prompt" rows={6} className="font-mono text-xs" value={String(cfg.prompt ?? '')} onChange={(e) => set('prompt', e.target.value)} placeholder="Use {{$input.field}} or {{nodeId.field}}" aria-invalid={!!errs.prompt} />
               <Err msg={errs.prompt} />
             </div>
+            <div className="space-y-1.5">
+              <Label>Engine</Label>
+              <Select value={String(cfg.engine ?? 'native')} onValueChange={(v) => set('engine', v === 'native' ? undefined : v)}>
+                <SelectTrigger className="w-full" aria-label="Engine"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="native">Native (built-in SDK adapters)</SelectItem>
+                  <SelectItem value="langchain">LangChain (optional worker extra)</SelectItem>
+                </SelectContent>
+              </Select>
+              {cfg.engine === 'langchain' && <p className="text-muted-foreground text-[11px]">Needs the worker extra, FLOWPILOT_LANGCHAIN_ENABLED=1 and the provider toggle on the Credentials page. Check status there with “Test connection”.</p>}
+            </div>
+            {cfg.engine === 'langchain' && (
+              <>
+                <div className="space-y-1.5">
+                  <Label htmlFor="ai-tools">Tools (JSON schemas, optional)</Label>
+                  <Textarea id="ai-tools" rows={4} className="font-mono text-xs" value={toolsRaw} onChange={(e) => setTools(e.target.value)}
+                    placeholder='[{"name": "lookup_order", "description": "…", "parameters": {"type": "object", "properties": {"id": {"type": "string"}}}}]' aria-invalid={!!(toolsErr || errs.tools)} />
+                  <Err msg={toolsErr || errs.tools} />
+                  <p className="text-muted-foreground text-[11px]">Tools are never executed by FlowPilot. The model’s tool calls appear as <code>tool_calls</code> in this node’s output: untrusted data to validate downstream.</p>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="ai-toolchoice">Tool choice</Label>
+                  <Input id="ai-toolchoice" value={String(cfg.toolChoice ?? '')} onChange={(e) => set('toolChoice', e.target.value || undefined)} placeholder="auto | any | none | tool name" />
+                </div>
+              </>
+            )}
             <div className="flex items-center justify-between"><Label htmlFor="ai-json">JSON output</Label><Switch id="ai-json" checked={cfg.json === true} onCheckedChange={(v) => set('json', v)} /></div>
             <p className="text-muted-foreground text-[11px]">Model output is untrusted data. Gate side effects behind Validate / If-Else / Approval nodes.</p>
           </>

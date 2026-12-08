@@ -7,6 +7,17 @@ import type { FlowNode, NodeType } from '@/lib/types'
 const fieldName = z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9_.-]+$/, 'letters, digits, _ . - only')
 const path = z.string().trim().min(2, 'condition path is required').max(200)
   .regex(/^(\$input|[A-Za-z0-9_-]+)(\.[A-Za-z0-9_-]+)+$/, 'use $input.field or nodeId.field')
+const engine = z.enum(['native', 'langchain']).optional()
+const tool = z.strictObject({
+  name: z.string().regex(/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/, 'tool name: letters, digits, _ -'),
+  description: z.string().max(1024).optional(),
+  parameters: z.looseObject({ type: z.literal('object') }).optional(),
+})
+const tools = z.array(tool).max(16).optional()
+const toolChoice = z.string().max(64).optional()
+const aiEngine = <T extends z.ZodType<Record<string, unknown>>>(s: T) => s.refine(
+  (c) => !(Array.isArray(c.tools) && c.tools.length > 0 && c.engine !== 'langchain'),
+  { message: 'tools require the LangChain engine', path: ['tools'] })
 const prompt = z.string().trim().min(1, 'prompt is required').max(20_000)
 
 export const CONFIG_SCHEMAS: Record<NodeType, z.ZodType<Record<string, unknown>>> = {
@@ -14,15 +25,15 @@ export const CONFIG_SCHEMAS: Record<NodeType, z.ZodType<Record<string, unknown>>
   validate: z.looseObject({ required: z.array(fieldName).min(1, 'add at least one required field').max(50) }),
   identify: z.looseObject({ fields: z.array(fieldName).max(20).optional() }),
   action: z.looseObject({}),
-  ai_process: z.looseObject({
-    prompt, system: z.string().max(5_000).optional(), model: z.string().max(120).optional(), provider: z.string().max(80).optional(),
+  ai_process: aiEngine(z.looseObject({
+    prompt, engine, tools, toolChoice, system: z.string().max(5_000).optional(), model: z.string().max(120).optional(), provider: z.string().max(80).optional(),
     json: z.boolean().optional(), maxTokens: z.number().int().positive().max(200_000).optional(),
     temperature: z.number().min(0).max(2).optional(),
-  }),
-  ai_task: z.looseObject({
-    prompt, system: z.string().max(5_000).optional(), model: z.string().max(120).optional(), provider: z.string().max(80).optional(),
+  })),
+  ai_task: aiEngine(z.looseObject({
+    prompt, engine, tools, toolChoice, system: z.string().max(5_000).optional(), model: z.string().max(120).optional(), provider: z.string().max(80).optional(),
     json: z.boolean().optional(),
-  }),
+  })),
   if_else: z.looseObject({
     path,
     operator: z.enum(['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'contains', 'in', 'truthy', 'falsy', 'exists']),

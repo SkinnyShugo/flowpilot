@@ -53,7 +53,9 @@ export interface Approval {
   decidedBy?: string; comment?: string; createdAt: string; decidedAt?: string
 }
 export type ProviderKind = 'openai_compatible' | 'anthropic' | 'gemini' | 'ollama' | 'local'
-export interface Provider { id: string; name: string; kind: ProviderKind; baseUrl?: string; defaultModel: string; keyHint?: string; createdAt: string }
+export interface Provider { id: string; name: string; kind: ProviderKind; baseUrl?: string; defaultModel: string; keyHint?: string; options?: { langchain?: boolean } & Record<string, unknown>; createdAt: string }
+/** LangChain capability reported by a worker in the provider test result. */
+export interface LangChainStatus { enabled: boolean; installed: boolean; ready: boolean; reason: string; provider_enabled?: boolean; test?: { ok: boolean; reply?: string; error?: string } }
 export interface Stats { workflows: number; runs: number; runsByStatus: Record<string, number>; pendingApprovals: number; providers: number }
 export interface Issue {
   id: string; shortId: string; title: string; culprit: string; permalink: string; level: string
