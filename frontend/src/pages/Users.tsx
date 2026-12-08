@@ -18,7 +18,8 @@ const ROLES: { id: string; label: string; hint: string }[] = [
   { id: 'admin', label: 'Admin', hint: 'Everything, incl. users, providers, secrets, audit' },
   { id: 'workflow_editor', label: 'Workflow Editor', hint: 'Create, edit, publish and run workflows' },
   { id: 'developer', label: 'Developer', hint: 'Create, edit (own) and run; cannot publish' },
-  { id: 'approver', label: 'Approver', hint: 'Decide approvals (not on runs they started)' },
+  { id: 'approver', label: 'Approver', hint: 'Release manager: decide approvals incl. production (fresh sign-in, not on runs they started or PRs they wrote)' },
+  { id: 'operator', label: 'Operator', hint: 'Run published workflows and read issues; cannot edit, publish or approve' },
   { id: 'viewer', label: 'Viewer', hint: 'Read-only' },
 ]
 

@@ -72,12 +72,24 @@ export class ApiError extends Error {
   }
 }
 
+/** The server wants a fresh password proof (step-up) before this action. */
+export class ReauthRequiredError extends ApiError {
+  constructor() {
+    super(401, 'Please confirm your password to continue')
+  }
+}
+
 async function req<T>(method: string, path: string, body?: unknown, retried = false): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`
   if (body !== undefined) headers['Content-Type'] = 'application/json'
   // Bearer auth only: API calls do not rely on cookies, so they are not CSRF-able.
   const res = await fetch(`${BASE}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'omit' })
+  if (res.status === 401) {
+    // Step-up is not an expired session: never refresh or log out for it.
+    const peek = (await res.clone().json().catch(() => ({}))) as { error?: string }
+    if (peek.error === 'reauth_required') throw new ReauthRequiredError()
+  }
   if (res.status === 401 && !retried) {
     if (await refreshSession()) return req<T>(method, path, body, true)
     onAuthLost?.()
@@ -112,6 +124,11 @@ export const api = {
   approvals: (status = 'pending') => req<Approval[]>('GET', `/api/v1/approvals?status=${status}`),
   decide: (id: string, decision: 'approve' | 'reject', comment: string, commitSha?: string) =>
     req<Approval>('POST', `/api/v1/approvals/${encodeURIComponent(id)}/decision`, { decision, comment, ...(commitSha ? { commitSha } : {}) }),
+  /** Step-up: prove the password again; bumps the session's auth_time. */
+  reauth: async (password: string) => {
+    const r = await req<{ accessToken: string }>('POST', '/api/v1/auth/reauth', { password })
+    accessToken = r.accessToken
+  },
   providers: () => req<Provider[]>('GET', '/api/v1/providers'),
   createProvider: (b: { name: string; kind: string; baseUrl?: string; defaultModel: string; apiKey?: string }) => req<Provider>('POST', '/api/v1/providers', b),
   deleteProvider: (id: string) => req<void>('DELETE', `/api/v1/providers/${encodeURIComponent(id)}`),

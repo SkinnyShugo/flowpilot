@@ -7,7 +7,8 @@ import { Textarea } from '@/components/ui/textarea'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { PageHeader } from '@/components/layout/AppShell'
 import { StatusBadge, ago } from '@/components/StatusBadge'
-import { api } from '@/lib/api'
+import { api, ReauthRequiredError } from '@/lib/api'
+import { Input } from '@/components/ui/input'
 import { useAsync } from '@/lib/useAsync'
 import { useCan } from '@/lib/auth'
 import { safeHttpUrl } from '@/lib/safeUrl'
@@ -19,14 +20,46 @@ export default function Approvals() {
   const canDecide = useCan('approvals:decide')
   // Gates bound to a commit (e.g. production promotion) must echo the SHA
   // the reviewer saw; the server rejects a mismatch.
+  // Production gates need a fresh sign-in: on reauth_required we ask for the
+  // password, call /auth/reauth, then retry the same decision once.
+  const [stepUp, setStepUp] = useState<{ id: string; d: 'approve' | 'reject'; sha?: string } | null>(null)
+  const [password, setPassword] = useState('')
   const decide = async (id: string, d: 'approve' | 'reject', sha?: string) => {
-    try { await api.decide(id, d, comments[id] ?? '', sha); toast.success(d === 'approve' ? 'Approved' : 'Rejected'); list.reload() } catch (e) { toast.error((e as Error).message) }
+    try {
+      await api.decide(id, d, comments[id] ?? '', sha)
+      toast.success(d === 'approve' ? 'Approved' : 'Rejected')
+      list.reload()
+    } catch (e) {
+      if (e instanceof ReauthRequiredError) setStepUp({ id, d, sha })
+      else toast.error((e as Error).message)
+    }
+  }
+  const confirmStepUp = async () => {
+    if (!stepUp) return
+    try {
+      await api.reauth(password)
+      const s = stepUp
+      setStepUp(null)
+      await decide(s.id, s.d, s.sha)
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setPassword('')
+    }
   }
   return (
     <div className="min-h-full bg-cream pb-10">
       <PageHeader title="Approvals" subtitle="Human gates. Decisions are recorded in the audit log against your identity; system actors cannot decide.">
         <Tabs value={tab} onValueChange={setTab}><TabsList><TabsTrigger value="pending">Pending</TabsTrigger><TabsTrigger value="approved">Approved</TabsTrigger><TabsTrigger value="rejected">Rejected</TabsTrigger></TabsList></Tabs>
       </PageHeader>
+      {stepUp && (
+        <form role="dialog" aria-label="Confirm your identity" className="mx-8 mb-4 flex flex-wrap items-center gap-2 rounded-2xl bg-background p-4 shadow-soft" onSubmit={(e) => { e.preventDefault(); void confirmStepUp() }}>
+          <p className="w-full text-sm">Production approvals need a fresh sign-in. Confirm your password to continue.</p>
+          <Input type="password" autoComplete="current-password" aria-label="Password" className="max-w-xs" value={password} onChange={(e) => setPassword(e.target.value)} />
+          <Button type="submit" size="sm">Confirm</Button>
+          <Button type="button" size="sm" variant="ghost" onClick={() => { setStepUp(null); setPassword('') }}>Cancel</Button>
+        </form>
+      )}
       <div className="grid gap-4 px-8 lg:grid-cols-2">
         {list.error && <p className="text-destructive text-sm">{list.error.message}</p>}
         {(list.data ?? []).map((a) => {
