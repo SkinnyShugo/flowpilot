@@ -39,7 +39,8 @@ Activated Security Workflows:
   - Web security (CSP, security headers, CORS, XSS via untrusted URLs)
 Skipped Workflows (reason):
   - Mobile / native client review: no mobile app in scope
-  - Multi-tenant isolation testing: FlowPilot is single-tenant by design (documented, see FP-P4)
+  - Full multi-tenant data isolation: the data model is single-tenant; tokens carry a tenant (`tid`) and
+    workers are tenant-scoped (per-tenant streams, tested against real Redis) — see FP-P4 / SB-03
   - Live cloud / IAM review: no cloud deployment exists
   - Live penetration test against Sentry/GitHub/LLM endpoints: no live credentials were used
   - Payment / PCI flows: none in the product
@@ -103,11 +104,11 @@ the control exists in FlowPilot after the merge.
 | SA-01 | Diff validator bypass (renames, modes, symlinks, binary, CI-as-tests) | CONFIRMED | Ported: `trust.ValidateDiff`, `gitops.ApplyPatch` numstat cross-check (`TestSecValidateDiffRejectsAttacks`, `TestSecAttackPatchesLeaveRepoUntouched`) |
 | SA-02 | Orchestrator didn't validate worker/LLM output | CONFIRMED | `internal/trust` is the single boundary for plan, edits, branch, PR text |
 | SA-03 | Production gate fail-open / stale decisions | CONFIRMED | Engine: only approve/reject, one-time, human-only, SHA-bound (`TestSecApprovalBoundToCommitSHA`) |
-| SA-04 | Over-privileged lease API | CONFIRMED | N/A as designed: FlowPilot has no lease HTTP API; Redis is internal, job types allowlisted on both sides (`queue.AllowedJobTypes`, worker `HANDLERS`). Per-worker identity open (FP-P4) |
+| SA-04 | Over-privileged lease API | CONFIRMED | FlowPilot has no lease HTTP API; Redis is internal, job types allowlisted on both sides. **Scoped worker identities** (2026-12-08): per-tenant streams, per-worker result keys, per-worker job-type allow-lists (`TestRedisScopedResults`, `TestRedisPerTenantStreams`, real Redis) |
 | SA-05 | Unbounded fix→staging loop | CONFIRMED | Bounded retries (2) |
 | SA-06 | Sentry client SSRF/redirects | CONFIRMED | Ported (FP-07) |
 | SA-07 | Slack webhook SSRF/mrkdwn injection | CONFIRMED | `hooks.slack.com` allowlist, no redirects, mrkdwn escaping (`TestSecSlackWebhookURLValidationAndEscaping`) |
-| SA-08 | Key material printable | CONFIRMED | Keyring/signer/JobAuth redact in fmt/JSON/slog (`TestSecKeyMaterialNeverFormatted`). Config struct redaction: open (FP-P9) |
+| SA-08 | Key material printable | CONFIRMED | Keyring/signer/JobAuth redact in fmt/JSON/slog (`TestSecKeyMaterialNeverFormatted`). Config struct redaction: fixed (FP-P9, `TestSecConfigNeverLeaksSecrets`) |
 | SA-09 | Empty webhook secret accepts forgeries | CONFIRMED | Refused (`TestSecWebhookHardening`) |
 | SA-10 | Dedup poisoned before enqueue | CONFIRMED | `Forget` on failure (FP-05) |
 | SA-11 | Python urllib redirects/file:// | CONFIRMED | Not applicable: workers use official SDKs/httpx; providers validated server-side (https for remote) |
@@ -126,17 +127,52 @@ the control exists in FlowPilot after the merge.
 | FP-P1 | Sandbox isolation of AI-modified code is only as strong as Docker (`--network none`, no secrets). Untested against container escapes; `SANDBOX_MODE=local` is unsafe | High | LIKELY | gVisor/Firecracker, seccomp, resource limits; never `local` in production |
 | FP-P2 | GitHub App flow, branch rulesets, staging merge and PR creation not exercised against live GitHub | High | CONFIRMED (absent evidence) | Integration test against a scratch repo |
 | FP-P3 | Residual prompt injection: a plausible wrong fix inside allowed files passes validators | Medium | INFORMATIONAL | Human code review is the control; keep production promotion human |
-| FP-P4 | Workers share one HMAC key; any worker can process any job. Single-tenant only | Medium | POTENTIAL | Per-worker keys / mTLS, tenant scoping |
+| FP-P4 | ~~Workers share one HMAC key~~ **Mitigated 2026-12-08**: each worker signs results with its own derived key (`fpctl worker-key`), bound to one tenant and a job-type allow-list; jobs go to `flowpilot:jobs:<tenant>`; `FLOWPILOT_WORKERS` is required in production. **Residual:** jobs are still signed with the shared job key and workers currently receive the same `.env` (master keys) in Compose, so a compromised worker host can still forge *jobs*; data model is single-tenant | Medium → Low | MITIGATED | Give workers only their worker key + a verify-only job key (Ed25519 job signatures), per-tenant sealing keys, mTLS to Redis |
 | FP-P5 | Login limiter and lockout are per API instance (in memory) and lockout enables targeted account DoS | Medium | POTENTIAL | Redis-backed limiter, CAPTCHA/backoff, admin unlock (exists) |
 | FP-P6 | JWT secret shared with CSRF derivation; no key rotation for JWT/CSRF | Low | INFORMATIONAL | Separate keys + `kid` rotation, or EdDSA |
 | FP-P7 | OIDC/SSO and MFA not implemented | Medium | CONFIRMED (absent) | Implement `IdentityProvider`, WebAuthn/TOTP |
 | FP-P8 | Webhook timestamp is not covered by Sentry's HMAC; replay after the dedup TTL (24 h) is possible within the timestamp window only if headers are forged | Low | INFORMATIONAL | Keep the 10-min window + Request-ID dedup |
-| FP-P9 | `config.Config` does not implement redacting `String`/`LogValue` | Low | POTENTIAL | Add redaction + test (never logged today) |
+| FP-P9 | ~~`config.Config` lacked redacting `String`/`LogValue`~~ **Fixed** (e5ae42a) | Low | RESOLVED | `TestSecConfigNeverLeaksSecrets` |
 | FP-P10 | Docker images and Compose not built/run in this assessment; TLS termination not provided | Medium | CONFIRMED (absent evidence) | Build in CI, add a TLS reverse proxy example |
 | FP-P11 | TensorFlow model loading (`FLOWPILOT_SEVERITY_MODEL`) trusts the file (Keras deserialization) | Low | POTENTIAL | Load only operator-controlled models; `safe_mode=True` |
 | FP-P12 | CSP for the SPA allows `'unsafe-inline'` styles (Monaco/Tailwind runtime) | Low | INFORMATIONAL | Nonce-based styles when feasible |
 | FP-P13 | SQL injection in store | – | NOT REPRODUCED | All queries parameterised (pgx); not fuzzed |
 | FP-P14 | Mobile / payments | – | NOT APPLICABLE | – |
+
+### 3.4 Sentry-builder module (SB-*) integration status *(2026-12-08)*
+
+The Sentry bot's builder/authz module (`/workspace/sentry-autofix-module`,
+`SECURITY.md` addendum 2) was integrated **selectively**: FlowPilot keeps ONE
+authn/authz system (`internal/auth`), ONE audit log, ONE engine and ONE
+crypto/signing implementation. The module's ideas were re-implemented in those;
+no parallel stack was imported.
+
+| ID | Item | Status in FlowPilot | Evidence |
+|---|---|---|---|
+| SB-01 | Test gate bypass by graph topology | **RESOLVED.** Create PR runs only when its direct `sentry.test` predecessor passed; security invariants (sole input, must-pass-through, approval floor) are checked at publish **and on every run after signature verification** (`ValidateForRun`) | `TestSB01CreatePROnlyFromTestPass`, `TestPRRefusesWithoutPassingTests`, `TestUnsafeStoredGraphNeverExecutes`, `TestSecurityInvariantsAcceptGuardedChain` |
+| SB-02 | Approval not bound to commit, no step-up | **RESOLVED.** Policy (kind, minRole) read from the signed node, not the row; production needs a fresh session (`POST /auth/reauth`, 401 `reauth_required`); PR-bound approvals check the live head SHA, author and committers from the VCS | `TestSecApprovalPolicyNotTakenFromRow`, `TestSecApprovalMinRoleIsEnforced`, `TestSecProductionApprovalNeedsFreshSession`, `TestSecPRBoundApprovalUsesLiveVCSFacts`, `reauth.test.ts` |
+| SB-03 | Shared worker token could lease any tenant's jobs | **RESOLVED (Redis).** Scoped worker identities + per-tenant streams. FlowPilot's queue is Redis Streams, so the module's Postgres `LeaseForTenant` predicate is **N/A**; the equivalent isolation is tested against real Redis | `TestRedisPerTenantStreams`, `TestRedisScopedResults`, `TestRedisLegacySharedKey`, `test_worker_scope.py` |
+| SB-P1 | Run/approval state integrity | **RESOLVED.** Runs and approvals carry an HMAC seal (key derived from the signing key, never in the DB) verified on Execute/Decide/Cancel/Requeue; Postgres triggers make `audit_log`/`run_logs` append-only and decided approvals immutable | `TestSealedStateTamperingIsRefused`, `TestSealedStateLegitFlowWorks`, `TestPostgresAppendOnlyAndSeals` (real Postgres) |
+| SB-P2 | Executor not wired to real handlers / Guard unset | **PARTIAL.** There is one engine; the Sentry template uses the real handlers with Validate Plan + Diff Guard nodes; typed trust (`FromUses`, `AncestorFromUses`) instead of node ids; `EnforceRunIdentity` on. Not run end-to-end against a live repo (FP-P2) | `TestFromUsesIgnoresImpersonatingIDs`, `TestTestsRequireDiffGuardAndFixRequiresValidatedPlan` |
+| SB-P3 | Signing key single in-process seed | **OPEN.** Keys are env/file only (never in the DB, never logged); runtime invariants still apply to a forged-but-signed graph. KMS/HSM signing not implemented | `TestUnsafeStoredGraphNeverExecutes` |
+| SB-P4 | In-memory reference stores | **RESOLVED for stores/audit** (Postgres, contract-tested memory vs Postgres; append-only audit). Audit chain is not externally anchored | `conformance_test.go`, `TestPostgresAppendOnlyAndSeals` |
+| SB-P5 | OIDC stub; step-up only as good as `auth_time` | **OPEN** for OIDC/MFA. `auth_time` is server-authoritative (stored per session family, carried across refresh, bumped only by password re-auth) | `TestSecTenantClaimAndAuthTimeAcrossRefresh` |
+| SB-P6 | No rate limiting per identity | **PARTIAL.** Global + login rate limits and lockout exist (per instance, FP-P5); no per-identity budget on approvals/publish | `TestRateLimit`, `TestSecLoginRateLimit` |
+| SB-P7 | Token decoded into a Go string | **OPEN / accepted** (Low). Bodies never logged; TLS required in production | – |
+| SB-P8 | SoD trusts host-supplied facts | **RESOLVED.** `gitops.PRFactsSource` fetches PR author, commit emails and head SHA live; no VCS configured → 503 (fail closed); committer → 403; moved head → 409 | `TestSecPRBoundApprovalUsesLiveVCSFacts` |
+| SB-P9 | admin ⊇ release_manager | **INFORMATIONAL.** Same here (admin can approve); SoD still applies to admins | `TestSecSelfApprovalDenied` |
+| SB-P10 | Verified webhook for an unpublished graph → 503 | **ACCEPTED.** FlowPilot does the same: HMAC first, then the gate (published + publication + signature + `ValidateForRun` + delegates `workflows:run`), otherwise 503 and nothing is enqueued | `TestSecWebhookHardening` (gating cases) |
+| SB-P11 | Role assignment out of scope | **RESOLVED.** Role changes need `users:manage` (admin), are audited, self-demotion is blocked. Four-eyes for role changes not implemented | `TestSecUsersAPI` |
+
+Also from the module: run identity = the publisher's **frozen delegable
+permissions** (`workflows:read`, `workflows:run`, `issues:read`, captured in a
+signed publication that expires after 90 days) ∩ the publisher's **current**
+permissions; a disabled publisher or expired publication is refused
+(`TestRunIdentityIsPublisherSnapshotIntersectCurrent`).
+
+**Breaking change:** workflow signatures are now v2 and bind the publication
+(`flowpilot-workflow:v2:<id>:<publication>:<definition>`). Workflows published
+before this change no longer verify and must be **re-published**.
 
 ## 4. Authentication & authorization design (threat-model entries)
 
@@ -156,6 +192,17 @@ See BUILDING.md §7 for the mechanics. Threat-specific notes:
   admin-only user management with self-demotion/disable prevention.
 - **Approvals**: human principal + `approvals:decide`, initiator ≠ approver,
   one-time decision, bound to the commit SHA under review, audited.
+- **Step-up**: production approvals need a session authenticated within
+  `FreshSession` (10 min); the SPA prompts for the password (`/auth/reauth`).
+- **Keys out of the DB**: JWT/CSRF secret, signing seed, state-seal key, job
+  HMAC key and master KEKs come only from env/`*_FILE`; the DB stores only
+  sealed provider keys and HMAC seals.
+- **Workers** hold only their own result key (scoped identity); they cannot
+  call the API, approve or publish.
+- **Final role set** (rank for approval floors): `viewer` 0 < `operator` 1 <
+  `developer` = `workflow_editor` 2 < `approver` 3 < `admin` 4. Module mapping:
+  viewer→viewer, operator→operator (new: run published workflows, read issues),
+  developer→developer, release_manager→approver, admin→admin.
 - **The UI is UX only.** Hidden buttons are not a control.
 
 ## 5. Production promotion
@@ -164,21 +211,31 @@ FlowPilot never merges or deploys to production. The production gate is an
 approval node; no system actor can decide it (`ErrHumanRequired`). The GitHub
 App must not have permissions that allow it to push to protected branches.
 
-## 6. Tool results (2026-12-08)
+The production gate is a **sign-off only**: the approving human (fresh session,
+`minRole` approver, not the initiator, PR author or a committer, live head SHA
+unchanged) records the decision. Any actual promotion is performed by that
+human outside FlowPilot, under their own identity — FlowPilot never acts with
+the approver's credentials.
+
+## 6. Tool results (2026-12-08, re-run at commit 7ace74f+)
 
 | Tool | Result |
 |---|---|
-| `go test -race ./...` | all packages pass |
+| `go test -race ./...` | all packages pass, incl. Postgres contract/integrity tests (`FLOWPILOT_TEST_DATABASE_URL`) and Redis scope tests (`FLOWPILOT_TEST_REDIS_URL`) against real servers |
 | `govulncheck ./...` (go1.27.3) | **1 vulnerability: GO-2026-6859** in `net/http`, fixed in go1.27.4 |
 | `govulncheck ./...` (go1.27.4) | No vulnerabilities found |
-| `gosec ./...` | 10 issues, triaged: G703/G304 ×2 (`config.go` reads operator-supplied `*_FILE` paths — accepted), G204 ×2 (`sandbox/runner.go` runs operator-configured test commands without a shell — accepted, see FP-P1), G104 ×2 (unchecked `Close`/cleanup errors — low), G124 ×2 (CSRF cookie intentionally readable by JS — annotated) |
-| `pytest` | 22 passed |
+| `gosec ./...` | 8 issues, triaged: G703/G304 ×2 (`config.go` reads operator-supplied `*_FILE` paths — accepted), G204 ×2 (`sandbox/runner.go` runs operator-configured test commands without a shell — accepted, see FP-P1), G104 ×2 (unchecked `Close`/cleanup errors — low) |
+| `pytest` | 68 passed |
 | `bandit -r flowpilot_workers` | 1 low (B112 try/except/continue in plugin discovery — intentional) |
 | `pip-audit` | clean after upgrading pip (was 7 advisories in pip 25.1.1) |
-| `vitest` | 14 passed |
+| `vitest` / `tsc` | 28 passed / clean |
 | `npm audit` | clean after `dompurify` override (was 1 high, 1 moderate) |
-| `gitleaks` | see commit-time scan in CI; local pre-commit scan clean |
-| Live E2E (Postgres + Redis + API + worker + fake LLM) | onboarding workflow incl. If/Else and AI nodes succeeded; provider key absent from all logs (run before auth was added; re-run pending) |
+| `gitleaks git` (full history) | no leaks found; every commit is also scanned staged before commit |
+| Live E2E (Postgres 17 + Redis + API + scoped worker + fake LLM, real login, no dev auth) | 27/27 checks pass: login/lockout/CSRF refresh rotation, RBAC 403s, provider test and AI nodes via the worker, publish, SoD (initiator cannot approve), second approver approves, 409 on deleting a workflow with runs, audit, logout. Worker key, job key and JWT secret absent from API and worker logs |
+
+**Build fix found during the clean-clone check:** a `secrets/` ignore pattern
+had silently excluded `backend/internal/secrets` from git, so the public `main`
+did not build. Now `/secrets/` (repo-root only); a clean clone builds and tests pass.
 
 ## 7. Not verified
 
