@@ -1,0 +1,14 @@
+id: release-notes
+name: Release notes digest
+description: Turn a list of merged PR titles into release notes, with a human review before publishing.
+nodes:
+  - {id: trigger, type: trigger, name: "Manual / webhook", position: {x: 0, y: 100}}
+  - {id: validate, type: validate, name: "Has PR list", position: {x: 260, y: 100}, config: {required: [prs]}}
+  - {id: draft, type: ai_process, name: "Draft release notes", position: {x: 520, y: 100}, config: {prompt: "Write concise, user-facing release notes grouped by Features/Fixes for: {{$input.prs}}"}}
+  - {id: review, type: approval, name: "Review notes", position: {x: 780, y: 100}}
+  - {id: notify, type: notify, name: "Publish to channel", position: {x: 1040, y: 100}, config: {title: "Release notes", message: "{{draft.text}}"}}
+edges:
+  - {from: trigger, to: validate}
+  - {from: validate, to: draft}
+  - {from: draft, to: review}
+  - {from: review, to: notify}

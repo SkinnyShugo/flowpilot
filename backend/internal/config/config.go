@@ -1,0 +1,166 @@
+// Package config loads FlowPilot configuration from environment variables.
+// Secrets are only ever read from the environment (or files referenced by
+// *_FILE variables), never from workflow definitions or run inputs.
+package config
+
+import (
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Config is the API process configuration.
+type Config struct {
+	Env        string // development | production
+	HTTPAddr   string
+	LogLevel   string
+	LogFormat  string
+	CORSOrigin []string
+
+	Store       string // postgres | memory
+	DatabaseURL string
+	RedisURL    string
+
+	MasterKeys   string
+	ActiveKeyID  string
+	SigningKey   string
+	SigningKeyID string
+	JobHMACKey   []byte
+	JWTSecret    []byte
+	JWTIssuer    string
+	JWTAudience  string
+	DevAuth      bool
+	AITimeout    time.Duration
+	WorkDir      string
+
+	SentryBaseURL       string
+	SentryToken         string
+	SentryWebhookSecret string
+	SentryPollInterval  time.Duration
+	SentryPollWorkflow  string
+
+	GitHubAPIBase        string
+	GitHubToken          string
+	GitHubAppID          string
+	GitHubInstallationID string
+	GitHubAppKey         []byte
+
+	SlackWebhookURL string
+	SandboxMode     string
+	SandboxImage    string
+}
+
+func env(k, def string) string {
+	if v, ok := os.LookupEnv(k); ok && v != "" {
+		return v
+	}
+	return def
+}
+
+// secret reads K or the file named by K_FILE (Docker/K8s secrets).
+func secret(k string) (string, error) {
+	if f := os.Getenv(k + "_FILE"); f != "" {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return "", fmt.Errorf("%s_FILE: %w", k, err)
+		}
+		return strings.TrimSpace(string(b)), nil
+	}
+	return os.Getenv(k), nil
+}
+
+// Load reads and validates configuration.
+func Load() (*Config, error) {
+	c := &Config{
+		Env: env("FLOWPILOT_ENV", "development"), HTTPAddr: env("HTTP_ADDR", ":8080"),
+		LogLevel: env("LOG_LEVEL", "info"), LogFormat: env("LOG_FORMAT", "json"),
+		Store: env("FLOWPILOT_STORE", "postgres"), DatabaseURL: os.Getenv("DATABASE_URL"), RedisURL: os.Getenv("REDIS_URL"),
+		ActiveKeyID: os.Getenv("FLOWPILOT_ACTIVE_KEY_ID"), SigningKeyID: env("FLOWPILOT_SIGNING_KEY_ID", "wk1"),
+		JWTIssuer: env("FLOWPILOT_JWT_ISSUER", "flowpilot"), JWTAudience: env("FLOWPILOT_JWT_AUDIENCE", "flowpilot-api"),
+		WorkDir:       env("FLOWPILOT_WORKDIR", os.TempDir()+"/flowpilot"),
+		SentryBaseURL: env("SENTRY_BASE_URL", "https://sentry.io"), SentryPollWorkflow: os.Getenv("SENTRY_POLL_WORKFLOW_ID"),
+		GitHubAPIBase: env("GITHUB_API_BASE", "https://api.github.com"), GitHubAppID: os.Getenv("GITHUB_APP_ID"),
+		GitHubInstallationID: os.Getenv("GITHUB_APP_INSTALLATION_ID"),
+		SandboxMode:          env("SANDBOX_MODE", "docker"), SandboxImage: os.Getenv("SANDBOX_IMAGE"),
+	}
+	for _, o := range strings.Split(env("CORS_ALLOWED_ORIGINS", "http://localhost:5173"), ",") {
+		if o = strings.TrimSpace(o); o != "" {
+			c.CORSOrigin = append(c.CORSOrigin, o)
+		}
+	}
+	var err error
+	read := func(dst *string, k string) {
+		if err == nil {
+			*dst, err = secret(k)
+		}
+	}
+	var hmacB64, jwtSecret, appKeyFile string
+	read(&c.MasterKeys, "FLOWPILOT_MASTER_KEYS")
+	read(&c.SigningKey, "FLOWPILOT_SIGNING_KEY")
+	read(&hmacB64, "FLOWPILOT_JOB_HMAC_KEY")
+	read(&jwtSecret, "FLOWPILOT_JWT_SECRET")
+	read(&c.SentryToken, "SENTRY_AUTH_TOKEN")
+	read(&c.SentryWebhookSecret, "SENTRY_WEBHOOK_SECRET")
+	read(&c.GitHubToken, "GITHUB_TOKEN")
+	read(&c.SlackWebhookURL, "SLACK_WEBHOOK_URL")
+	if err != nil {
+		return nil, err
+	}
+	if hmacB64 != "" {
+		if c.JobHMACKey, err = base64.StdEncoding.DecodeString(hmacB64); err != nil {
+			return nil, errors.New("FLOWPILOT_JOB_HMAC_KEY must be base64")
+		}
+	}
+	c.JWTSecret = []byte(jwtSecret)
+	if appKeyFile = os.Getenv("GITHUB_APP_PRIVATE_KEY_FILE"); appKeyFile != "" {
+		if c.GitHubAppKey, err = os.ReadFile(appKeyFile); err != nil {
+			return nil, fmt.Errorf("GITHUB_APP_PRIVATE_KEY_FILE: %w", err)
+		}
+	}
+	c.DevAuth, _ = strconv.ParseBool(os.Getenv("FLOWPILOT_DEV_AUTH"))
+	if c.AITimeout, err = time.ParseDuration(env("AI_JOB_TIMEOUT", "5m")); err != nil {
+		return nil, fmt.Errorf("AI_JOB_TIMEOUT: %w", err)
+	}
+	if c.SentryPollInterval, err = time.ParseDuration(env("SENTRY_POLL_INTERVAL", "0s")); err != nil {
+		return nil, fmt.Errorf("SENTRY_POLL_INTERVAL: %w", err)
+	}
+	return c, c.validate()
+}
+
+func (c *Config) validate() error {
+	var errs []error
+	if c.MasterKeys == "" || c.ActiveKeyID == "" {
+		errs = append(errs, errors.New("FLOWPILOT_MASTER_KEYS and FLOWPILOT_ACTIVE_KEY_ID are required"))
+	}
+	if c.SigningKey == "" {
+		errs = append(errs, errors.New("FLOWPILOT_SIGNING_KEY is required (Ed25519 seed for workflow signatures)"))
+	}
+	if len(c.JobHMACKey) < 32 {
+		errs = append(errs, errors.New("FLOWPILOT_JOB_HMAC_KEY must decode to >= 32 bytes"))
+	}
+	if c.Store == "postgres" && c.DatabaseURL == "" {
+		errs = append(errs, errors.New("DATABASE_URL is required when FLOWPILOT_STORE=postgres"))
+	}
+	if c.Production() {
+		if c.DevAuth {
+			errs = append(errs, errors.New("FLOWPILOT_DEV_AUTH must not be enabled in production"))
+		}
+		if len(c.JWTSecret) < 32 {
+			errs = append(errs, errors.New("FLOWPILOT_JWT_SECRET must be >= 32 bytes in production"))
+		}
+		if c.RedisURL == "" {
+			errs = append(errs, errors.New("REDIS_URL is required in production"))
+		}
+		if c.SandboxMode != "docker" {
+			errs = append(errs, errors.New("SANDBOX_MODE must be docker in production"))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// Production reports whether production hardening applies.
+func (c *Config) Production() bool { return c.Env == "production" }

@@ -1,0 +1,88 @@
+# Local / single-host deployment. Generate secrets first: `make keygen > .env.secrets`
+# and copy the values into .env (see .env.example). Never commit .env.
+name: flowpilot
+
+x-hardening: &hardening
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: ["ALL"]
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    <<: *hardening
+    cap_add: ["CHOWN", "SETUID", "SETGID", "FOWNER", "DAC_OVERRIDE"]
+    environment:
+      POSTGRES_DB: flowpilot
+      POSTGRES_USER: flowpilot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U flowpilot -d flowpilot"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:8-alpine
+    <<: *hardening
+    user: "999:1000"
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}", "--appendonly", "yes"]
+    volumes: ["redisdata:/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+
+  api:
+    build: ./backend
+    <<: *hardening
+    read_only: true
+    tmpfs: ["/tmp"]
+    env_file: [.env]
+    environment:
+      FLOWPILOT_STORE: postgres
+      DATABASE_URL: postgres://flowpilot:${POSTGRES_PASSWORD}@postgres:5432/flowpilot?sslmode=disable
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      FLOWPILOT_WORKDIR: /work
+    volumes: ["work:/work"]
+    secrets: [admin_password]   # make admin-password; mounted at /run/secrets/admin_password
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    ports: ["127.0.0.1:8080:8080"]
+
+  worker:
+    build:
+      context: ./ai-workers
+      args: { EXTRAS: "${WORKER_EXTRAS:-}" }
+    <<: *hardening
+    read_only: true
+    tmpfs: ["/tmp"]
+    env_file: [.env]
+    environment:
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+    depends_on:
+      redis: { condition: service_healthy }
+
+  web:
+    build: ./frontend
+    <<: *hardening
+    read_only: true
+    tmpfs: ["/tmp", "/var/cache/nginx"]
+    depends_on:
+      api: { condition: service_healthy }
+    ports: ["127.0.0.1:3000:8080"]
+
+  # Optional local LLM. `docker compose --profile local-llm up`
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["local-llm"]
+    volumes: ["ollama:/root/.ollama"]
+
+volumes: { pgdata: {}, redisdata: {}, work: {}, ollama: {} }
+secrets:
+  admin_password: { file: ./secrets/admin_password }

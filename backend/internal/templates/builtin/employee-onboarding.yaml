@@ -1,0 +1,34 @@
+id: employee-onboarding
+name: New employee onboarding
+description: Validate a new employee record, branch by employment type, then enrich the profile with AI.
+nodes:
+  - {id: trigger, type: trigger, name: "New employee record created", position: {x: 0, y: 260}}
+  - {id: validate, type: validate, name: "Validate record", position: {x: 280, y: 260}, config: {required: [name, email, type, startDate]}}
+  - {id: is_fulltime, type: if_else, name: "Full-time?", position: {x: 560, y: 260}, config: {path: $input.type, operator: eq, value: full_time}}
+  - {id: fulltime, type: action, name: "Full-time: payroll, benefits, laptop", position: {x: 840, y: 100}}
+  - {id: is_contractor, type: if_else, name: "Contractor?", position: {x: 840, y: 380}, config: {path: $input.type, operator: eq, value: contractor}}
+  - {id: contractor, type: action, name: "Contractor: NDA, invoicing", position: {x: 1120, y: 300}}
+  - {id: internship, type: action, name: "Internship: mentor, schedule", position: {x: 1120, y: 480}}
+  - {id: identify, type: action, name: "Identify: create directory account", position: {x: 1400, y: 260}}
+  - {id: ai_process, type: ai_process, name: "AI Process: enrich profile", position: {x: 1680, y: 260}, config: {json: true, prompt: "Summarise this new employee record as JSON with keys summary and notes: name={{$input.name}} title={{$input.jobTitle}} type={{$input.type}}"}}
+  - {id: normalize_title, type: ai_process, name: "Normalize job title", position: {x: 1960, y: 100}, config: {prompt: "Normalise this job title to a standard form, reply with the title only: {{$input.jobTitle}}"}}
+  - {id: detect_department, type: ai_process, name: "Detect department", position: {x: 1960, y: 260}, config: {prompt: "Which department does a '{{$input.jobTitle}}' belong to? Reply with one word."}}
+  - {id: infer_seniority, type: ai_process, name: "Infer seniority level", position: {x: 1960, y: 420}, config: {prompt: "Infer the seniority (junior, mid, senior, lead) of '{{$input.jobTitle}}'. Reply with one word."}}
+  - {id: notify, type: notify, name: "Notify HR", position: {x: 2240, y: 260}, config: {title: "Onboarding ready: {{$input.name}}", message: "Title: {{normalize_title.text}} · Dept: {{detect_department.text}} · Level: {{infer_seniority.text}}"}}
+edges:
+  - {from: trigger, to: validate}
+  - {from: validate, to: is_fulltime}
+  - {from: is_fulltime, to: fulltime, branch: "true"}
+  - {from: is_fulltime, to: is_contractor, branch: "false"}
+  - {from: is_contractor, to: contractor, branch: "true"}
+  - {from: is_contractor, to: internship, branch: "false"}
+  - {from: fulltime, to: identify}
+  - {from: contractor, to: identify}
+  - {from: internship, to: identify}
+  - {from: identify, to: ai_process}
+  - {from: ai_process, to: normalize_title}
+  - {from: ai_process, to: detect_department}
+  - {from: ai_process, to: infer_seniority}
+  - {from: normalize_title, to: notify}
+  - {from: detect_department, to: notify}
+  - {from: infer_seniority, to: notify}

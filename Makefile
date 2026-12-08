@@ -1,0 +1,45 @@
+.PHONY: help keygen admin-password dev-api dev-worker dev-web test test-go test-py test-web build lint security up down
+
+help:
+	@grep -E '^[a-z-]+:' Makefile | cut -d: -f1
+
+keygen:            ## print fresh secrets for .env (never commit them)
+	cd backend && go run ./cmd/fpctl keygen
+
+admin-password:    ## write a random bootstrap admin password to ./secrets/admin_password (chmod 600)
+	@mkdir -p secrets && umask 077 && cd backend && go run ./cmd/fpctl password > ../secrets/admin_password && echo "wrote secrets/admin_password"
+
+dev-api:
+	cd backend && FLOWPILOT_STORE=memory go run ./cmd/api
+
+dev-worker:
+	cd ai-workers && . .venv/bin/activate && python -m flowpilot_workers.worker
+
+dev-web:
+	cd frontend && npm run dev
+
+test: test-go test-py test-web
+
+test-go:
+	cd backend && go vet ./... && go test -race ./...
+
+test-py:
+	cd ai-workers && . .venv/bin/activate && python -m pytest -q
+
+test-web:
+	cd frontend && npm test && npm run build
+
+lint:
+	cd frontend && npm run lint
+
+security:          ## needs govulncheck, gosec, pip-audit, bandit, gitleaks on PATH
+	cd backend && govulncheck ./... && gosec -quiet ./...
+	cd ai-workers && . .venv/bin/activate && pip-audit && bandit -q -r flowpilot_workers
+	cd frontend && npm audit --omit=dev
+	gitleaks dir . --no-banner
+
+up:
+	docker compose up -d --build
+
+down:
+	docker compose down

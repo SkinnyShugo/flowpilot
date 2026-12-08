@@ -1,0 +1,54 @@
+id: sentry-autofix
+name: Sentry Autofix
+description: >-
+  Detect -> hunt -> scope -> plan -> fix -> test -> PR to staging -> (policy/approval) staging merge
+  -> retest & watch -> notify -> human production gate. Never merges to main/production.
+nodes:
+  - id: trigger
+    type: trigger
+    name: "Sentry issue (webhook / poll)"
+    position: {x: 0, y: 200}
+    # Per-workflow run defaults. Example values only; set your own in the builder.
+    # Secrets (Sentry/GitHub tokens) are NEVER configured here, only via env.
+    config:
+      defaults:
+        sentryOrg: ""            # e.g. my-org
+        sentryProject: ""        # e.g. my-laravel-app
+        repo: ""                 # e.g. SkinnyShugo/my-app
+        baseBranch: staging
+        pathPrefixes: ["/var/www/html/", "app:///", "webpack:///./"]
+        minConfidence: 0.7
+        watchMinutes: 10
+        minEvents: 1
+  - {id: detect, type: action, uses: sentry.detect, name: "Detect & dedupe", position: {x: 260, y: 200}}
+  - {id: hunt, type: action, uses: sentry.hunt, name: "Hunt: event, stack trace, breadcrumbs", position: {x: 520, y: 200}, config: {retries: 2}}
+  - {id: scope, type: action, uses: sentry.scope, name: "Scope: map frames, impact", position: {x: 780, y: 200}}
+  - {id: fixable, type: if_else, name: "Auto-fixable?", position: {x: 1040, y: 200}, config: {path: scope.autoFixable, operator: truthy}}
+  - {id: plan, type: ai_process, uses: sentry.plan, name: "Plan fix (AI, gated)", position: {x: 1300, y: 80}}
+  - {id: fix, type: ai_process, uses: sentry.fix, name: "Fix + regression test (AI)", position: {x: 1560, y: 80}}
+  - {id: test, type: action, uses: sentry.test, name: "Run tests (sandbox)", position: {x: 1820, y: 80}}
+  - {id: pr, type: action, uses: sentry.pr, name: "Open PR -> staging", position: {x: 2080, y: 80}}
+  - {id: automerge, type: if_else, name: "Repo policy allows auto-merge?", position: {x: 2340, y: 80}, config: {path: pr.autoMergeAllowed, operator: truthy}}
+  - {id: approve_staging, type: approval, name: "Approve staging merge", position: {x: 2600, y: 200}, config: {title: "Approve staging merge", summary: "Review the autofix PR before it is squash-merged into staging."}}
+  - {id: staging_merge, type: action, uses: sentry.staging_merge, name: "Squash-merge to staging (CI green)", position: {x: 2860, y: 80}}
+  - {id: retest, type: action, uses: sentry.retest, name: "Retest & watch staging", position: {x: 3120, y: 80}}
+  - {id: notify, type: notify, uses: sentry.notify, name: "Notify: PR, diff, manual steps", position: {x: 3380, y: 80}}
+  - {id: production_gate, type: approval, name: "Production promotion (human only)", position: {x: 3640, y: 80}, config: {title: "Production promotion", summary: "Sign-off only. FlowPilot never deploys or merges to production."}}
+  - {id: notify_skipped, type: notify, uses: sentry.notify, name: "Notify: not auto-fixable", position: {x: 1300, y: 340}}
+edges:
+  - {from: trigger, to: detect}
+  - {from: detect, to: hunt}
+  - {from: hunt, to: scope}
+  - {from: scope, to: fixable}
+  - {from: fixable, to: plan, branch: "true"}
+  - {from: fixable, to: notify_skipped, branch: "false"}
+  - {from: plan, to: fix}
+  - {from: fix, to: test}
+  - {from: test, to: pr}
+  - {from: pr, to: automerge}
+  - {from: automerge, to: staging_merge, branch: "true"}
+  - {from: automerge, to: approve_staging, branch: "false"}
+  - {from: approve_staging, to: staging_merge}
+  - {from: staging_merge, to: retest}
+  - {from: retest, to: notify}
+  - {from: notify, to: production_gate}

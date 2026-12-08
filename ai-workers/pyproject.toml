@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "flowpilot-workers"
+version = "0.1.0"
+description = "FlowPilot AI workers: provider plugins (OpenAI-compatible, xAI, Ollama/local, Anthropic, Gemini), crypto, optional ML"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = [
+  "openai>=2.0",
+  "anthropic>=0.40",
+  "google-genai>=1.0",
+  "cryptography>=43",
+  "redis>=5",
+  "pydantic>=2.7",
+]
+
+[project.optional-dependencies]
+ml = ["tensorflow-cpu>=2.16"]
+dev = ["pytest>=8", "bandit>=1.7", "pip-audit>=2.7"]
+
+[project.entry-points."flowpilot.providers"]
+# Third-party adapters register here, e.g.:
+# mykind = "my_pkg.adapter:MyAdapter"
+
+[tool.setuptools.packages.find]
+include = ["flowpilot_workers*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
