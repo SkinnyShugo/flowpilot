@@ -7,6 +7,7 @@ import logging
 from typing import Callable, Dict
 
 from .crypto import CryptoError, Keyring
+from .diffguard import DiffRejected, validate_diff, validate_edit_paths, validate_plan_files
 from .ml import SeverityClassifier, detect_anomalies
 from .models import Job, Result
 from .providers import CompletionRequest, ProviderConfig, ProviderError, create, extract_json
@@ -58,10 +59,39 @@ def _complete(job: Job, keyring: Keyring) -> Dict:
     out = {"text": res.text, "model": res.model, "usage": res.usage, "remote": adapter.remote}
     if redactions:
         out["redactions"] = redactions  # counts only, never values
+    if job.type == "ai.code_fix":
+        _guard_code_fix(res.text, p.get("plan_files"))
     if req.json_output:
         # Untrusted: the Go side validates structure, paths and scope.
         out["json"] = extract_json(res.text)
     return out
+
+
+def _guard_code_fix(text: str, plan_files) -> None:
+    """Early, defence-in-depth rejection of out-of-scope model edits.
+
+    The Go orchestrator remains the trust boundary and re-validates everything.
+    """
+    if not isinstance(plan_files, list):
+        return
+    try:
+        plan = validate_plan_files(plan_files)
+        data = extract_json(text)
+    except DiffRejected as e:
+        raise JobError(f"plan rejected: {e}") from None
+    except Exception:  # noqa: BLE001 - malformed output is handled by the Go side
+        return
+    if not isinstance(data, dict):
+        return
+    try:
+        edits = data.get("edits")
+        if isinstance(edits, list):
+            validate_edit_paths([e.get("path") if isinstance(e, dict) else None for e in edits], plan)
+        diff = data.get("diff")
+        if isinstance(diff, str) and diff:
+            validate_diff(diff, plan)
+    except DiffRejected as e:
+        raise JobError(f"model change rejected: {e}") from None
 
 
 def _provider_test(job: Job, keyring: Keyring) -> Dict:

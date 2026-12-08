@@ -194,7 +194,7 @@ func (w WorkerAgent) Implement(ctx context.Context, runID, sel string, plan *Pla
 		return nil, "", err
 	}
 	user, _ := json.Marshal(map[string]any{"plan": plan, "files": files, "previousFailure": feedback})
-	out, err := w.D.Do(ctx, queue.JobAICodeFix, prov, runID, "fix", map[string]any{"system": fixSystem, "prompt": string(user), "json_output": true, "temperature": 0.1, "redact": true})
+	out, err := w.D.Do(ctx, queue.JobAICodeFix, prov, runID, "fix", map[string]any{"system": fixSystem, "prompt": string(user), "json_output": true, "temperature": 0.1, "redact": true, "plan_files": plan.Files})
 	if err != nil {
 		return nil, "", err
 	}
