@@ -71,6 +71,26 @@ type Store interface {
 	// SeedRBAC upserts roles, permissions and the role->permission mapping.
 	SeedRBAC(ctx context.Context, mapping map[string][]string) error
 
+	// UpdateUserMFA persists only the MFA columns (enabled, secret, pending,
+	// recovery hashes, failure counter and lock). UpdateUser never touches them.
+	UpdateUserMFA(ctx context.Context, u *model.User) error
+	// ConsumeMFAStep records a used TOTP time step; false if step <= the last
+	// used one (replay), atomically.
+	ConsumeMFAStep(ctx context.Context, userID string, step int64) (bool, error)
+	// ConsumeRecoveryCode removes one recovery-code hash; false if absent.
+	ConsumeRecoveryCode(ctx context.Context, userID, hash string) (bool, error)
+	// RecordMFAFailure atomically increments the failure counter; at max it
+	// resets the counter and sets the lock until lockUntil. It returns the lock
+	// (nil if not locked) and the counter. Only the counter columns change, so a
+	// stale user object can never restore a consumed recovery code.
+	RecordMFAFailure(ctx context.Context, userID string, max int, lockUntil time.Time) (*time.Time, int, error)
+	// ResetMFAFailures clears the failure counter and lock.
+	ResetMFAFailures(ctx context.Context, userID string) error
+
+	// OIDC identities: (issuer, subject) -> user id.
+	GetIdentity(ctx context.Context, issuer, subject string) (string, error)
+	CreateIdentity(ctx context.Context, issuer, subject, userID string) error
+
 	CreateRefreshToken(ctx context.Context, t *model.RefreshToken) error
 	GetRefreshTokenByHash(ctx context.Context, hash string) (*model.RefreshToken, error)
 	// RotateRefreshToken atomically marks old as replaced by next and stores next.

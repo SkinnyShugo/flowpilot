@@ -136,3 +136,81 @@ func TestStoreContractSetProviderOption(t *testing.T) {
 		})
 	}
 }
+
+// MFA + identity columns behave the same in every store, and UpdateUser
+// (used on every login) never clobbers MFA state.
+func TestStoreContractMFAAndIdentities(t *testing.T) {
+	for name, st := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			_ = st.SeedRBAC(ctx, auth.DefaultRolePermissions())
+			id := uuid.NewString()
+			u := &model.User{ID: id, Email: id + "@example.com", PasswordHash: "x", Roles: []string{auth.RoleViewer}, CreatedAt: time.Now().UTC()}
+			if err := st.CreateUser(ctx, u); err != nil {
+				t.Fatal(err)
+			}
+			u.MFAEnabled, u.MFASecret, u.MFARecovery = true, "fpenc:v1:x", []string{"AAAA:h1", "BBBB:h2"}
+			if err := st.UpdateUserMFA(ctx, u); err != nil {
+				t.Fatal(err)
+			}
+			u.MFAEnabled, u.MFASecret, u.Name = false, "", "renamed"
+			if err := st.UpdateUser(ctx, u); err != nil {
+				t.Fatal(err)
+			}
+			got, _ := st.GetUser(ctx, id)
+			if !got.MFAEnabled || got.MFASecret != "fpenc:v1:x" || got.Name != "renamed" {
+				t.Fatalf("UpdateUser clobbered MFA: %+v", got)
+			}
+			if ok, _ := st.ConsumeMFAStep(ctx, id, 100); !ok {
+				t.Fatal("first step refused")
+			}
+			for _, s := range []int64{100, 99} {
+				if ok, _ := st.ConsumeMFAStep(ctx, id, s); ok {
+					t.Fatalf("step %d replayed", s)
+				}
+			}
+			if ok, _ := st.ConsumeRecoveryCode(ctx, id, "AAAA:h1"); !ok {
+				t.Fatal("recovery code refused")
+			}
+			if ok, _ := st.ConsumeRecoveryCode(ctx, id, "AAAA:h1"); ok {
+				t.Fatal("recovery code reused")
+			}
+			if got, _ := st.GetUser(ctx, id); len(got.MFARecovery) != 1 || got.Federated {
+				t.Fatalf("after consume: %+v", got.MFARecovery)
+			}
+			// Failure counter: atomic, locks at max, never touches recovery codes.
+			until := time.Now().Add(time.Minute)
+			for i := 1; i <= 2; i++ {
+				lk, n, err := st.RecordMFAFailure(ctx, id, 3, until)
+				if err != nil || lk != nil || n != i {
+					t.Fatalf("failure %d: lk=%v n=%d err=%v", i, lk, n, err)
+				}
+			}
+			if lk, n, _ := st.RecordMFAFailure(ctx, id, 3, until); lk == nil || n != 0 {
+				t.Fatalf("third failure did not lock: lk=%v n=%d", lk, n)
+			}
+			if err := st.ResetMFAFailures(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := st.GetUser(ctx, id); got.MFALockedUntil != nil || got.MFAFailed != 0 || len(got.MFARecovery) != 1 {
+				t.Fatalf("after reset: %+v", got)
+			}
+			iss := "https://idp.example.com/" + id
+			if _, err := st.GetIdentity(ctx, iss, "sub-1"); err != store.ErrNotFound {
+				t.Fatalf("unknown identity: %v", err)
+			}
+			if err := st.CreateIdentity(ctx, iss, "sub-1", id); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.CreateIdentity(ctx, iss, "sub-1", id); err != store.ErrConflict {
+				t.Fatalf("duplicate identity: %v", err)
+			}
+			if uid, _ := st.GetIdentity(ctx, iss, "sub-1"); uid != id {
+				t.Fatal("identity lookup")
+			}
+			if got, _ := st.GetUser(ctx, id); !got.Federated {
+				t.Fatal("federated flag")
+			}
+		})
+	}
+}

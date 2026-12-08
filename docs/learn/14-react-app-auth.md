@@ -43,7 +43,7 @@ into its own bundle, loaded on first visit (Monaco and React Flow are big).
 ### Routes
 
 <!-- excerpt path="frontend/src/App.tsx" from="export function AppRoutes() {" to="^}" -->
-`frontend/src/App.tsx` lines 26–48
+`frontend/src/App.tsx` lines 28–52
 
 ```tsx
 export function AppRoutes() {
@@ -63,6 +63,8 @@ export function AppRoutes() {
           <Route path="logs" element={<LogGrid />} />
           <Route path="code" element={<Coding />} />
           <Route path="users" element={<RequirePermission perm="users:manage"><Users /></RequirePermission>} />
+          <Route path="account/security" element={<Security />} />
+          <Route path="settings/keys" element={<RequirePermission perm="secrets:manage"><KeyManagement /></RequirePermission>} />
           <Route path="*" element={<NotFound />} />
         </Route>
       </Routes>
@@ -100,7 +102,7 @@ HttpOnly refresh cookie (lesson 04).
 ### Single-flight refresh
 
 <!-- excerpt path="frontend/src/lib/api.ts" from="export function refreshSession()" to="^}" -->
-`frontend/src/lib/api.ts` lines 33–50
+`frontend/src/lib/api.ts` lines 44–61
 
 ```ts
 export function refreshSession(): Promise<Session | null> {
@@ -133,7 +135,7 @@ readable `fp_csrf` cookie into the header.
 ### The request wrapper
 
 <!-- excerpt path="frontend/src/lib/api.ts" from="async function req<T>(" to="^}" -->
-`frontend/src/lib/api.ts` lines 82–101
+`frontend/src/lib/api.ts` lines 121–140
 
 ```ts
 async function req<T>(method: string, path: string, body?: unknown, retried = false): Promise<T> {
@@ -168,7 +170,7 @@ async function req<T>(method: string, path: string, body?: unknown, retried = fa
 ### The auth context
 
 <!-- excerpt path="frontend/src/lib/auth.tsx" from="export function AuthProvider(" to="^}" -->
-`frontend/src/lib/auth.tsx` lines 22–56
+`frontend/src/lib/auth.tsx` lines 26–69
 
 ```tsx
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -196,14 +198,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(async (email: string, password: string) => {
     const s = await apiLogin(email, password)
+    if ('mfaRequired' in s) return s
     setUser(s.user)
+  }, [])
+  const completeMfa = useCallback(async (mfaToken: string, code: { code?: string; recoveryCode?: string }) => {
+    const s = await apiLoginMfa(mfaToken, code)
+    setUser(s.user)
+  }, [])
+  const reload = useCallback(async () => {
+    const s = await refreshSession()
+    setUser(s?.user ?? null)
   }, [])
   const logout = useCallback(async () => {
     await apiLogout()
     setUser(null)
   }, [])
   const can = useCallback((p: Permission) => !!user?.permissions?.includes(p), [user])
-  const value = useMemo(() => ({ user, ready, login, logout, can }), [user, ready, login, logout, can])
+  const value = useMemo(() => ({ user, ready, login, completeMfa, reload, logout, can }), [user, ready, login, completeMfa, reload, logout, can])
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }
 ```
@@ -214,7 +225,7 @@ after unmount). While signed in: refresh every 8 minutes (tokens live 10).
 `can(p)` checks the permission list the server returned.
 
 <!-- excerpt path="frontend/src/lib/auth.tsx" from="export function RequirePermission(" to="^}" -->
-`frontend/src/lib/auth.tsx` lines 69–73
+`frontend/src/lib/auth.tsx` lines 82–86
 
 ```tsx
 export function RequirePermission({ perm, children }: { perm: Permission; children: ReactNode }) {
@@ -226,7 +237,7 @@ export function RequirePermission({ perm, children }: { perm: Permission; childr
 <!-- /excerpt -->
 
 <!-- excerpt path="frontend/src/lib/auth.tsx" from="export function RequireAuth(" to="^}" -->
-`frontend/src/lib/auth.tsx` lines 75–81
+`frontend/src/lib/auth.tsx` lines 88–97
 
 ```tsx
 export function RequireAuth({ children }: { children: ReactNode }) {
@@ -234,6 +245,9 @@ export function RequireAuth({ children }: { children: ReactNode }) {
   const loc = useLocation()
   if (!ready) return <div className="text-muted-foreground p-8">Loading…</div>
   if (!user) return <Navigate to="/login" replace state={{ from: loc.pathname }} />
+  // Deny by default: until a required second factor is enrolled the session
+  // has no permissions, so send the user straight to enrollment.
+  if (user.mfaSetupRequired && loc.pathname !== '/account/security') return <Navigate to="/account/security" replace />
   return <>{children}</>
 }
 ```

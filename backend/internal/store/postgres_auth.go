@@ -10,11 +10,14 @@ import (
 	"github.com/SkinnyShugo/flowpilot/backend/internal/model"
 )
 
-const userCols = `id,email,name,password_hash,disabled,failed_logins,locked_until,last_login_at,created_at`
+const userCols = `id,email,name,password_hash,disabled,failed_logins,locked_until,last_login_at,created_at,` +
+	`mfa_enabled,mfa_secret,mfa_pending,mfa_recovery,mfa_failed,mfa_locked_until,mfa_last_step,` +
+	`EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id=users.id)`
 
 func (p *Postgres) scanUser(ctx context.Context, row pgx.Row) (*model.User, error) {
 	var u model.User
-	if err := row.Scan(&u.ID, &u.Email, &u.Name, &u.PasswordHash, &u.Disabled, &u.FailedLogins, &u.LockedUntil, &u.LastLoginAt, &u.CreatedAt); err != nil {
+	if err := row.Scan(&u.ID, &u.Email, &u.Name, &u.PasswordHash, &u.Disabled, &u.FailedLogins, &u.LockedUntil, &u.LastLoginAt, &u.CreatedAt,
+		&u.MFAEnabled, &u.MFASecret, &u.MFAPending, &u.MFARecovery, &u.MFAFailed, &u.MFALockedUntil, &u.MFALastStep, &u.Federated); err != nil {
 		return nil, mapErr(err)
 	}
 	rows, err := p.pool.Query(ctx, `SELECT role FROM user_roles WHERE user_id=$1 ORDER BY role`, u.ID)
@@ -59,6 +62,58 @@ func (p *Postgres) UpdateUser(ctx context.Context, u *model.User) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (p *Postgres) UpdateUserMFA(ctx context.Context, u *model.User) error {
+	rec := u.MFARecovery
+	if rec == nil {
+		rec = []string{}
+	}
+	ct, err := p.pool.Exec(ctx, `UPDATE users SET mfa_enabled=$2,mfa_secret=$3,mfa_pending=$4,mfa_recovery=$5,mfa_failed=$6,mfa_locked_until=$7 WHERE id=$1`,
+		u.ID, u.MFAEnabled, u.MFASecret, u.MFAPending, rec, u.MFAFailed, u.MFALockedUntil)
+	if err != nil {
+		return err
+	}
+	if ct.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (p *Postgres) ConsumeMFAStep(ctx context.Context, userID string, step int64) (bool, error) {
+	ct, err := p.pool.Exec(ctx, `UPDATE users SET mfa_last_step=$2 WHERE id=$1 AND mfa_last_step < $2`, userID, step)
+	return err == nil && ct.RowsAffected() == 1, err
+}
+
+func (p *Postgres) ConsumeRecoveryCode(ctx context.Context, userID, hash string) (bool, error) {
+	ct, err := p.pool.Exec(ctx, `UPDATE users SET mfa_recovery=array_remove(mfa_recovery, $2) WHERE id=$1 AND $2 = ANY(mfa_recovery)`, userID, hash)
+	return err == nil && ct.RowsAffected() == 1, err
+}
+
+func (p *Postgres) RecordMFAFailure(ctx context.Context, userID string, max int, lockUntil time.Time) (*time.Time, int, error) {
+	var locked *time.Time
+	var n int
+	err := p.pool.QueryRow(ctx, `UPDATE users SET
+		mfa_locked_until = CASE WHEN mfa_failed+1 >= $2 THEN $3 ELSE mfa_locked_until END,
+		mfa_failed       = CASE WHEN mfa_failed+1 >= $2 THEN 0 ELSE mfa_failed+1 END
+		WHERE id=$1 RETURNING mfa_locked_until, mfa_failed`, userID, max, lockUntil.UTC()).Scan(&locked, &n)
+	return locked, n, mapErr(err)
+}
+
+func (p *Postgres) ResetMFAFailures(ctx context.Context, userID string) error {
+	_, err := p.pool.Exec(ctx, `UPDATE users SET mfa_failed=0, mfa_locked_until=NULL WHERE id=$1`, userID)
+	return err
+}
+
+func (p *Postgres) GetIdentity(ctx context.Context, issuer, subject string) (string, error) {
+	var id string
+	err := p.pool.QueryRow(ctx, `SELECT user_id FROM user_identities WHERE issuer=$1 AND subject=$2`, issuer, subject).Scan(&id)
+	return id, mapErr(err)
+}
+
+func (p *Postgres) CreateIdentity(ctx context.Context, issuer, subject, userID string) error {
+	_, err := p.pool.Exec(ctx, `INSERT INTO user_identities (issuer,subject,user_id) VALUES ($1,$2,$3)`, issuer, subject, userID)
+	return mapErr(err)
 }
 
 func (p *Postgres) GetUser(ctx context.Context, id string) (*model.User, error) {

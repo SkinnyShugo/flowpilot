@@ -1,6 +1,6 @@
 # 22 — Ed25519 job signing (API → worker)
 
-> **Course:** [index](00-index.md) · previous: [21 — Key providers](21-kms.md) 
+> **Course:** [index](00-index.md) · previous: [21 — Key providers](21-kms.md) · next: [23 — MFA](23-mfa-totp.md)
 
 ## Learning goals
 

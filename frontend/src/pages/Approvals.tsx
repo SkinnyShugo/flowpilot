@@ -10,7 +10,7 @@ import { StatusBadge, ago } from '@/components/StatusBadge'
 import { api, ReauthRequiredError } from '@/lib/api'
 import { Input } from '@/components/ui/input'
 import { useAsync } from '@/lib/useAsync'
-import { useCan } from '@/lib/auth'
+import { useAuth, useCan } from '@/lib/auth'
 import { safeHttpUrl } from '@/lib/safeUrl'
 
 export default function Approvals() {
@@ -24,6 +24,8 @@ export default function Approvals() {
   // password, call /auth/reauth, then retry the same decision once.
   const [stepUp, setStepUp] = useState<{ id: string; d: 'approve' | 'reject'; sha?: string } | null>(null)
   const [password, setPassword] = useState('')
+  const [code, setCode] = useState('')
+  const { user } = useAuth()
   const decide = async (id: string, d: 'approve' | 'reject', sha?: string) => {
     try {
       await api.decide(id, d, comments[id] ?? '', sha)
@@ -37,7 +39,7 @@ export default function Approvals() {
   const confirmStepUp = async () => {
     if (!stepUp) return
     try {
-      await api.reauth(password)
+      await api.reauth(password, user?.mfaEnabled ? code : undefined)
       const s = stepUp
       setStepUp(null)
       await decide(s.id, s.d, s.sha)
@@ -45,6 +47,7 @@ export default function Approvals() {
       toast.error((e as Error).message)
     } finally {
       setPassword('')
+      setCode('')
     }
   }
   return (
@@ -54,8 +57,9 @@ export default function Approvals() {
       </PageHeader>
       {stepUp && (
         <form role="dialog" aria-label="Confirm your identity" className="mx-8 mb-4 flex flex-wrap items-center gap-2 rounded-2xl bg-background p-4 shadow-soft" onSubmit={(e) => { e.preventDefault(); void confirmStepUp() }}>
-          <p className="w-full text-sm">Production approvals need a fresh sign-in. Confirm your password to continue.</p>
-          <Input type="password" autoComplete="current-password" aria-label="Password" className="max-w-xs" value={password} onChange={(e) => setPassword(e.target.value)} />
+          <p className="w-full text-sm">Production approvals need a fresh sign-in. Confirm {user?.hasPassword !== false ? 'your password' : ''}{user?.hasPassword !== false && user?.mfaEnabled ? ' and ' : ''}{user?.mfaEnabled ? 'an authenticator code' : ''} to continue.</p>
+          {user?.hasPassword !== false && <Input type="password" autoComplete="current-password" aria-label="Password" className="max-w-xs" value={password} onChange={(e) => setPassword(e.target.value)} />}
+          {user?.mfaEnabled && <Input inputMode="numeric" autoComplete="one-time-code" maxLength={6} aria-label="Authenticator code" placeholder="123456" className="w-28" value={code} onChange={(e) => setCode(e.target.value.trim())} />}
           <Button type="submit" size="sm">Confirm</Button>
           <Button type="button" size="sm" variant="ghost" onClick={() => { setStepUp(null); setPassword('') }}>Cancel</Button>
         </form>

@@ -25,6 +25,7 @@ import (
 	"github.com/SkinnyShugo/flowpilot/backend/internal/gitops"
 	"github.com/SkinnyShugo/flowpilot/backend/internal/kms"
 	"github.com/SkinnyShugo/flowpilot/backend/internal/model"
+	"github.com/SkinnyShugo/flowpilot/backend/internal/oidc"
 	"github.com/SkinnyShugo/flowpilot/backend/internal/queue"
 	"github.com/SkinnyShugo/flowpilot/backend/internal/secrets"
 	"github.com/SkinnyShugo/flowpilot/backend/internal/sentry"
@@ -65,6 +66,18 @@ type Server struct {
 	FreshSession time.Duration
 	// KMSStatus reports key providers for the admin KMS page (nil => keyring only).
 	KMSStatus func() kms.Status
+
+	// MFARequiredRoles must enroll MFA before they get any permission
+	// (nil => admin). Production approvals require MFA unless
+	// AllowProdApprovalWithoutMFA (safe default: false).
+	MFARequiredRoles            []string
+	AllowProdApprovalWithoutMFA bool
+	MFAIssuer                   string
+	// DisablePasswordLogin turns off local password login (SSO only).
+	DisablePasswordLogin bool
+	// OIDC single sign-on providers; PublicURL is the browser-facing origin.
+	OIDC      []*oidc.Provider
+	PublicURL string
 }
 
 // Handler builds the HTTP handler with the full middleware chain.
@@ -78,6 +91,10 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/auth/login", maxBody(8<<10, http.HandlerFunc(s.login)))
 	mux.Handle("POST /api/v1/auth/refresh", maxBody(1<<10, http.HandlerFunc(s.refresh)))
 	mux.Handle("POST /api/v1/auth/logout", maxBody(1<<10, http.HandlerFunc(s.logout)))
+	mux.Handle("POST /api/v1/auth/mfa", maxBody(4<<10, http.HandlerFunc(s.mfaLogin)))
+	mux.HandleFunc("GET /api/v1/auth/providers", s.authProviders)
+	mux.HandleFunc("GET /api/v1/auth/oidc/{id}/start", s.oidcStart)
+	mux.HandleFunc("GET /api/v1/auth/oidc/{id}/callback", s.oidcCallback)
 
 	// Every route below is wrapped in Require(permission) (deny by default;
 	// TestSecEveryRouteRequiresPermission enforces it). Object-level checks
@@ -87,6 +104,9 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/v1/me", auth.Authenticated(s.me))
 	api.HandleFunc("GET /api/v1/auth/me", auth.Authenticated(s.me))
 	api.Handle("POST /api/v1/auth/reauth", maxBody(8<<10, auth.Authenticated(s.reauth)))
+	api.Handle("POST /api/v1/auth/mfa/enroll", maxBody(1<<10, auth.Authenticated(s.mfaEnroll)))
+	api.Handle("POST /api/v1/auth/mfa/activate", maxBody(1<<10, auth.Authenticated(s.mfaActivate)))
+	api.Handle("POST /api/v1/auth/mfa/disable", maxBody(1<<10, auth.Authenticated(s.mfaDisable)))
 	api.HandleFunc("GET /api/v1/stats", R(auth.PermWorkflowsRead, s.stats))
 	api.HandleFunc("GET /api/v1/templates", R(auth.PermWorkflowsRead, s.listTemplates))
 	api.HandleFunc("GET /api/v1/node-handlers", R(auth.PermWorkflowsRead, s.nodeHandlers))
@@ -636,7 +656,11 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, 403, "forbidden: you started this run, another approver must decide")
 		return
 	}
-	// Production approvals need a fresh password proof (step-up).
+	// Production approvals need MFA (when enforced) and a fresh step-up.
+	if kind == engine.ApprovalProduction && req.Decision == "approve" && !s.AllowProdApprovalWithoutMFA && !p.MFAEnabled && !p.Dev {
+		deny(403, "mfa_required", "forbidden: production approvals require multi-factor authentication; enroll MFA first")
+		return
+	}
 	if kind == engine.ApprovalProduction && req.Decision == "approve" {
 		maxAge := s.FreshSession
 		if maxAge <= 0 {

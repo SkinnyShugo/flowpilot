@@ -47,7 +47,7 @@ publish anything.
 ### The binary's entry point
 
 <!-- excerpt path="backend/cmd/api/main.go" from="func main() {" to="^}" -->
-`backend/cmd/api/main.go` lines 38–43
+`backend/cmd/api/main.go` lines 39–44
 
 ```go
 func main() {

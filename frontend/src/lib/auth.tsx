@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Navigate, useLocation } from 'react-router-dom'
-import { auth, login as apiLogin, logout as apiLogout, refreshSession, type SessionUser } from './api'
+import { auth, login as apiLogin, loginMfa as apiLoginMfa, logout as apiLogout, refreshSession, type MfaChallenge, type SessionUser } from './api'
 
 export type Permission =
   | 'workflows:read' | 'workflows:create' | 'workflows:edit' | 'workflows:publish' | 'workflows:run' | 'workflows:manage_all'
@@ -9,7 +9,11 @@ export type Permission =
 interface AuthState {
   user: SessionUser | null
   ready: boolean
-  login: (email: string, password: string) => Promise<void>
+  /** Resolves to an MFA challenge when the account has a second factor. */
+  login: (email: string, password: string) => Promise<MfaChallenge | void>
+  completeMfa: (mfaToken: string, code: { code?: string; recoveryCode?: string }) => Promise<void>
+  /** Re-read the session (e.g. after enrolling MFA, which grants permissions). */
+  reload: () => Promise<void>
   logout: () => Promise<void>
   can: (p: Permission) => boolean
 }
@@ -44,14 +48,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(async (email: string, password: string) => {
     const s = await apiLogin(email, password)
+    if ('mfaRequired' in s) return s
     setUser(s.user)
+  }, [])
+  const completeMfa = useCallback(async (mfaToken: string, code: { code?: string; recoveryCode?: string }) => {
+    const s = await apiLoginMfa(mfaToken, code)
+    setUser(s.user)
+  }, [])
+  const reload = useCallback(async () => {
+    const s = await refreshSession()
+    setUser(s?.user ?? null)
   }, [])
   const logout = useCallback(async () => {
     await apiLogout()
     setUser(null)
   }, [])
   const can = useCallback((p: Permission) => !!user?.permissions?.includes(p), [user])
-  const value = useMemo(() => ({ user, ready, login, logout, can }), [user, ready, login, logout, can])
+  const value = useMemo(() => ({ user, ready, login, completeMfa, reload, logout, can }), [user, ready, login, completeMfa, reload, logout, can])
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }
 
@@ -77,13 +90,16 @@ export function RequireAuth({ children }: { children: ReactNode }) {
   const loc = useLocation()
   if (!ready) return <div className="text-muted-foreground p-8">Loading…</div>
   if (!user) return <Navigate to="/login" replace state={{ from: loc.pathname }} />
+  // Deny by default: until a required second factor is enrolled the session
+  // has no permissions, so send the user straight to enrollment.
+  if (user.mfaSetupRequired && loc.pathname !== '/account/security') return <Navigate to="/account/security" replace />
   return <>{children}</>
 }
 
 /** Test helper: provide a fixed user without network calls. */
 export function StaticAuthProvider({ user, children }: { user: SessionUser | null; children: ReactNode }) {
   const value = useMemo<AuthState>(() => ({
-    user, ready: true, login: async () => undefined, logout: async () => undefined,
+    user, ready: true, login: async () => undefined, completeMfa: async () => undefined, reload: async () => undefined, logout: async () => undefined,
     can: (p: Permission) => !!user?.permissions?.includes(p),
   }), [user])
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>

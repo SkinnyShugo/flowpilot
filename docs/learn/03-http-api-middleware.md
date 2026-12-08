@@ -44,7 +44,7 @@ limiter's buckets) must be locked.
 ### The chain
 
 <!-- excerpt path="backend/internal/httpapi/server.go" from="	mux.Handle(\"/api/\", maxBody(256<<10" to="^}" -->
-`backend/internal/httpapi/server.go` lines 120–129
+`backend/internal/httpapi/server.go` lines 140–149
 
 ```go
 	mux.Handle("/api/", maxBody(256<<10, auth.Middleware(s.Verifier, s.ResolvePrincipal, s.DevPrincipal)(api)))
@@ -68,7 +68,7 @@ log line with a request id.
 ### Every API route names its permission
 
 <!-- excerpt path="backend/internal/httpapi/server.go" from="	api := http.NewServeMux()" lines="12" -->
-`backend/internal/httpapi/server.go` lines 85–96
+`backend/internal/httpapi/server.go` lines 102–113
 
 ```go
 	api := http.NewServeMux()
@@ -76,13 +76,13 @@ log line with a request id.
 	api.HandleFunc("GET /api/v1/me", auth.Authenticated(s.me))
 	api.HandleFunc("GET /api/v1/auth/me", auth.Authenticated(s.me))
 	api.Handle("POST /api/v1/auth/reauth", maxBody(8<<10, auth.Authenticated(s.reauth)))
+	api.Handle("POST /api/v1/auth/mfa/enroll", maxBody(1<<10, auth.Authenticated(s.mfaEnroll)))
+	api.Handle("POST /api/v1/auth/mfa/activate", maxBody(1<<10, auth.Authenticated(s.mfaActivate)))
+	api.Handle("POST /api/v1/auth/mfa/disable", maxBody(1<<10, auth.Authenticated(s.mfaDisable)))
 	api.HandleFunc("GET /api/v1/stats", R(auth.PermWorkflowsRead, s.stats))
 	api.HandleFunc("GET /api/v1/templates", R(auth.PermWorkflowsRead, s.listTemplates))
 	api.HandleFunc("GET /api/v1/node-handlers", R(auth.PermWorkflowsRead, s.nodeHandlers))
 	api.HandleFunc("GET /api/v1/workflows", R(auth.PermWorkflowsRead, s.listWorkflows))
-	api.HandleFunc("POST /api/v1/workflows", R(auth.PermWorkflowsCreate, s.createWorkflow))
-	api.HandleFunc("POST /api/v1/workflows/validate", R(auth.PermWorkflowsRead, s.validateWorkflow))
-	api.HandleFunc("GET /api/v1/workflows/{id}", R(auth.PermWorkflowsRead, s.getWorkflow))
 ```
 <!-- /excerpt -->
 
@@ -323,7 +323,7 @@ func Require(perm Permission, h http.HandlerFunc) http.HandlerFunc {
 ### Strict JSON
 
 <!-- excerpt path="backend/internal/httpapi/server.go" from="func decode(r *http.Request, v any) error {" to="^}" -->
-`backend/internal/httpapi/server.go` lines 143–150
+`backend/internal/httpapi/server.go` lines 163–170
 
 ```go
 func decode(r *http.Request, v any) error {

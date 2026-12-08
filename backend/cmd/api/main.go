@@ -27,6 +27,7 @@ import (
 	"github.com/SkinnyShugo/flowpilot/backend/internal/logging"
 	"github.com/SkinnyShugo/flowpilot/backend/internal/model"
 	"github.com/SkinnyShugo/flowpilot/backend/internal/notify"
+	"github.com/SkinnyShugo/flowpilot/backend/internal/oidc"
 	"github.com/SkinnyShugo/flowpilot/backend/internal/queue"
 	"github.com/SkinnyShugo/flowpilot/backend/internal/sandbox"
 	"github.com/SkinnyShugo/flowpilot/backend/internal/secrets"
@@ -212,12 +213,27 @@ func run() error {
 		dev = &auth.Principal{Subject: "dev-admin", Name: "Dev Admin", Roles: []string{auth.RoleAdmin}, Dev: true,
 			Permissions: auth.DefaultRolePermissions()[auth.RoleAdmin]}
 	}
+	oidcProviders, err := oidc.Parse(cfg.OIDCProvidersJSON, cfg.PublicURL, cfg.Production())
+	if err != nil {
+		return err
+	}
+	for _, p := range oidcProviders {
+		if err := p.CheckRoles(httpapi.ValidRole); err != nil {
+			return err
+		}
+		log.Info("SSO provider configured", "id", p.Cfg.ID, "issuer", p.Cfg.Issuer, "redirectUri", p.RedirectURL())
+	}
+	if !cfg.PasswordLogin && len(oidcProviders) == 0 {
+		return errors.New("FLOWPILOT_PASSWORD_LOGIN=false needs at least one FLOWPILOT_OIDC_PROVIDERS entry")
+	}
 	srv := &httpapi.Server{Store: st, Engine: eng, Queue: q, Keyring: keyring, Signer: signer, Dispatcher: disp, Sentry: sentryClient, Log: log,
 		Verifier:     &auth.Verifier{Secret: cfg.JWTSecret, Issuer: cfg.JWTIssuer, Audience: cfg.JWTAudience, Tenant: cfg.Tenant},
 		DevPrincipal: dev, WebhookSecret: cfg.SentryWebhookSecret, WebhookNonces: nonces, CORSOrigins: cfg.CORSOrigin,
 		Production: cfg.Production(), RateLimit: httpapi.NewRateLimiter(300, time.Minute),
 		LoginLimit: httpapi.NewLoginLimiter(10, time.Minute), AllowSelfApproval: os.Getenv("FLOWPILOT_ALLOW_SELF_APPROVAL") == "true",
-		VCSFacts: vcsFacts, KMSStatus: kmsStatus}
+		VCSFacts: vcsFacts, KMSStatus: kmsStatus,
+		MFARequiredRoles: cfg.MFARequiredRoles, AllowProdApprovalWithoutMFA: !cfg.MFAProdApprovals, DisablePasswordLogin: !cfg.PasswordLogin,
+		OIDC: oidcProviders, PublicURL: cfg.PublicURL, MFAIssuer: cfg.MFAIssuer}
 
 	if cfg.SentryPollInterval > 0 && sentryClient != nil && cfg.SentryPollWorkflow != "" {
 		wf, err := st.GetWorkflow(ctx, cfg.SentryPollWorkflow)

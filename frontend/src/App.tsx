@@ -13,6 +13,8 @@ import Providers from '@/pages/Providers'
 import LogGrid from '@/pages/LogGrid'
 import Login from '@/pages/Login'
 import Users from '@/pages/Users'
+import Security from '@/pages/Security'
+import KeyManagement from '@/pages/KeyManagement'
 import { AuthProvider, RequireAuth, RequirePermission } from '@/lib/auth'
 
 const WorkflowBuilder = lazy(() => import('@/pages/WorkflowBuilder'))
@@ -40,6 +42,8 @@ export function AppRoutes() {
           <Route path="logs" element={<LogGrid />} />
           <Route path="code" element={<Coding />} />
           <Route path="users" element={<RequirePermission perm="users:manage"><Users /></RequirePermission>} />
+          <Route path="account/security" element={<Security />} />
+          <Route path="settings/keys" element={<RequirePermission perm="secrets:manage"><KeyManagement /></RequirePermission>} />
           <Route path="*" element={<NotFound />} />
         </Route>
       </Routes>

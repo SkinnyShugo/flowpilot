@@ -75,8 +75,12 @@ func (s *Server) ResolvePrincipal(ctx context.Context, c *auth.Claims) (*auth.Pr
 	if err != nil {
 		return nil, err
 	}
+	setup := !u.MFAEnabled && s.mfaRequiredFor(u.Roles)
+	if setup {
+		perms = []string{} // deny everything until MFA is enrolled
+	}
 	return &auth.Principal{Subject: u.ID, Name: u.Name, Email: u.Email, Roles: u.Roles, Permissions: perms, SessionID: c.Sid,
-		Tenant: c.Tid, AuthTime: authTime}, nil
+		Tenant: c.Tid, AuthTime: authTime, MFAEnabled: u.MFAEnabled, MFASetupRequired: setup, HasPassword: u.PasswordHash != ""}, nil
 }
 
 // LoginLimiter throttles login attempts per client IP (in addition to the
@@ -151,6 +155,10 @@ func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, u *model.U
 	if err != nil {
 		return nil, nil, err
 	}
+	setup := !u.MFAEnabled && s.mfaRequiredFor(u.Roles)
+	if setup {
+		perms = []string{} // same rule as ResolvePrincipal
+	}
 	csrf := s.csrfFor(family)
 	http.SetCookie(w, &http.Cookie{Name: refreshCookie, Value: raw, Path: authPath, HttpOnly: true, Secure: true,
 		SameSite: http.SameSiteStrictMode, MaxAge: int(s.refreshTTL().Seconds())})
@@ -158,7 +166,8 @@ func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, u *model.U
 	http.SetCookie(w, &http.Cookie{Name: csrfCookie, Value: csrf, Path: "/", HttpOnly: false, Secure: true,
 		SameSite: http.SameSiteStrictMode, MaxAge: int(s.refreshTTL().Seconds())})
 	return &sessionResp{AccessToken: at, ExpiresIn: int(s.accessTTL().Seconds()), CSRFToken: csrf,
-		User: &auth.Principal{Subject: u.ID, Name: u.Name, Email: u.Email, Roles: u.Roles, Permissions: perms, SessionID: family}}, rt, nil
+		User: &auth.Principal{Subject: u.ID, Name: u.Name, Email: u.Email, Roles: u.Roles, Permissions: perms, SessionID: family,
+			MFAEnabled: u.MFAEnabled, MFASetupRequired: setup, HasPassword: u.PasswordHash != ""}}, rt, nil
 }
 
 func clearAuthCookies(w http.ResponseWriter) {
@@ -179,6 +188,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := decode(r, &req); err != nil || len(req.Email) > 254 || len(req.Password) > 256 {
 		errJSON(w, 400, "invalid request")
+		return
+	}
+	if s.DisablePasswordLogin {
+		errJSON(w, 403, "password login is disabled; use single sign-on")
 		return
 	}
 	email := strings.ToLower(strings.TrimSpace(req.Email))
@@ -214,23 +227,15 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, 401, generic)
 		return
 	}
-	u.FailedLogins, u.LockedUntil, u.LastLoginAt = 0, nil, &now
+	u.FailedLogins, u.LockedUntil = 0, nil
+	if !u.MFAEnabled {
+		u.LastLoginAt = &now
+	}
 	if err := s.Store.UpdateUser(r.Context(), u); err != nil {
 		s.storeErr(w, err)
 		return
 	}
-	resp, rt, err := s.issueSession(w, r, u, "", time.Time{})
-	if err == nil {
-		err = s.Store.CreateRefreshToken(r.Context(), rt)
-	}
-	if err != nil {
-		s.Log.Error("issue session", "err", err)
-		errJSON(w, 500, "internal error")
-		return
-	}
-	s.authAudit(r, "auth.login", "user:"+u.ID, map[string]any{"session": rt.FamilyID})
-	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, resp)
+	s.completeLogin(w, r, u, "password")
 }
 
 // checkCSRF validates Origin (when sent) and the signed double-submit token
@@ -323,9 +328,11 @@ func (s *Server) reauth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Password string `json:"password"`
+		Password     string `json:"password"`
+		Code         string `json:"code"`
+		RecoveryCode string `json:"recoveryCode"`
 	}
-	if err := decode(r, &req); err != nil || len(req.Password) > 256 {
+	if err := decode(r, &req); err != nil || len(req.Password) > 256 || len(req.Code) > 16 || len(req.RecoveryCode) > 32 {
 		errJSON(w, 400, "invalid request")
 		return
 	}
@@ -335,12 +342,23 @@ func (s *Server) reauth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
-	if u.LockedUntil != nil && now.Before(*u.LockedUntil) {
+	// Step-up = password (if the account has one) AND the second factor
+	// (if enrolled). SSO users without a password must use MFA.
+	hasPassword := u.PasswordHash != ""
+	if !hasPassword && !u.MFAEnabled {
+		errJSON(w, 403, "enroll MFA to re-authenticate this account")
+		return
+	}
+	if u.MFAEnabled && req.Code == "" && req.RecoveryCode == "" {
+		writeJSON(w, 401, map[string]any{"error": "mfa_required"})
+		return
+	}
+	if hasPassword && u.LockedUntil != nil && now.Before(*u.LockedUntil) {
 		auth.BurnPasswordCheck(req.Password)
 		errJSON(w, 401, "invalid password")
 		return
 	}
-	if ok, _ := auth.VerifyPassword(req.Password, u.PasswordHash); !ok || u.Disabled {
+	if ok, _ := auth.VerifyPassword(req.Password, u.PasswordHash); hasPassword && (!ok || u.Disabled) {
 		u.FailedLogins++
 		if u.FailedLogins >= maxFailedLogins {
 			until := now.Add(lockoutDuration)
@@ -350,6 +368,16 @@ func (s *Server) reauth(w http.ResponseWriter, r *http.Request) {
 		s.authAudit(r, "auth.reauth.failed", "user:"+u.ID, nil)
 		errJSON(w, 401, "invalid password")
 		return
+	}
+	if u.Disabled {
+		errJSON(w, 401, "unauthenticated")
+		return
+	}
+	if u.MFAEnabled {
+		if err := s.checkMFA(r, u, req.Code, req.RecoveryCode); err != nil {
+			errJSON(w, 401, "invalid code")
+			return
+		}
 	}
 	u.FailedLogins, u.LockedUntil = 0, nil
 	_ = s.Store.UpdateUser(r.Context(), u)
@@ -362,7 +390,7 @@ func (s *Server) reauth(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, 500, "internal error")
 		return
 	}
-	s.authAudit(r, "auth.reauth", "user:"+u.ID, map[string]any{"session": p.SessionID})
+	s.authAudit(r, "auth.reauth", "user:"+u.ID, map[string]any{"session": p.SessionID, "mfa": u.MFAEnabled})
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, map[string]any{"accessToken": at, "expiresIn": int(s.accessTTL().Seconds()), "authTime": now})
 }
@@ -452,6 +480,7 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 		Roles    []string `json:"roles,omitempty"`
 		Disabled *bool    `json:"disabled,omitempty"`
 		Unlock   bool     `json:"unlock,omitempty"`
+		ResetMFA bool     `json:"resetMfa,omitempty"`
 	}
 	if err := decode(r, &req); err != nil {
 		errJSON(w, 400, "invalid request")
@@ -479,6 +508,17 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 	if req.Unlock {
 		u.LockedUntil, u.FailedLogins = nil, 0
 	}
+	if req.ResetMFA {
+		if p.Subject == u.ID {
+			errJSON(w, 400, "you cannot reset your own MFA; ask another admin")
+			return
+		}
+		if err := s.resetMFA(r.Context(), u); err != nil {
+			s.storeErr(w, err)
+			return
+		}
+		s.audit(r, "auth.mfa.reset", "user:"+u.ID, "", nil)
+	}
 	if err := s.Store.UpdateUser(r.Context(), u); err != nil {
 		s.storeErr(w, err)
 		return
@@ -487,7 +527,7 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 		// Disabling kills sessions immediately (resolver also checks).
 		s.Log.Info("user disabled", "user", u.ID)
 	}
-	s.audit(r, "user.update", "user:"+u.ID, "", map[string]any{"roles": req.Roles, "disabled": req.Disabled, "unlock": req.Unlock})
+	s.audit(r, "user.update", "user:"+u.ID, "", map[string]any{"roles": req.Roles, "disabled": req.Disabled, "unlock": req.Unlock, "resetMfa": req.ResetMFA})
 	writeJSON(w, 200, u)
 }
 

@@ -39,7 +39,22 @@ type Config struct {
 	// seed; required when the signing key lives in a KMS.
 	StateSealKey string
 	// KMS selects the KEK and signing-key providers (local | vault | awskms).
-	KMS         kms.Settings
+	KMS kms.Settings
+
+	// MFARequiredRoles must enroll MFA before getting any permission
+	// (FLOWPILOT_MFA_REQUIRED_ROLES, default "admin"; "none" disables).
+	MFARequiredRoles []string
+	// MFAProdApprovals: production approvals require MFA (default true).
+	MFAProdApprovals bool
+	// PasswordLogin: local email+password login (default true; false = SSO only).
+	PasswordLogin bool
+	// OIDCProvidersJSON configures single sign-on (see internal/oidc).
+	OIDCProvidersJSON string
+	// PublicURL is the browser-facing origin (SSO redirect URIs).
+	PublicURL string
+	// MFAIssuer is the label shown in authenticator apps.
+	MFAIssuer string
+
 	JWTSecret   []byte
 	JWTIssuer   string
 	JWTAudience string
@@ -141,6 +156,19 @@ func Load() (*Config, error) {
 	if c.StateSealKey == "" && c.KMS.SigningProvider == kms.Local {
 		c.StateSealKey = c.SigningKey
 	}
+	c.MFARequiredRoles = []string{}
+	if v := env("FLOWPILOT_MFA_REQUIRED_ROLES", "admin"); v != "none" {
+		for _, r := range strings.Split(v, ",") {
+			if r = strings.TrimSpace(r); r != "" {
+				c.MFARequiredRoles = append(c.MFARequiredRoles, r)
+			}
+		}
+	}
+	c.MFAProdApprovals = env("FLOWPILOT_MFA_PROD_APPROVALS", "true") != "false"
+	c.PasswordLogin = env("FLOWPILOT_PASSWORD_LOGIN", "true") != "false"
+	c.OIDCProvidersJSON = os.Getenv("FLOWPILOT_OIDC_PROVIDERS")
+	c.PublicURL = os.Getenv("FLOWPILOT_PUBLIC_URL")
+	c.MFAIssuer = env("FLOWPILOT_MFA_ISSUER", "FlowPilot")
 	c.DevAuth, _ = strconv.ParseBool(os.Getenv("FLOWPILOT_DEV_AUTH"))
 	c.WorkersJSON = os.Getenv("FLOWPILOT_WORKERS")
 	if c.AITimeout, err = time.ParseDuration(env("AI_JOB_TIMEOUT", "5m")); err != nil {
@@ -184,6 +212,9 @@ func (c *Config) validate() error {
 		}
 		if c.WorkersJSON == "" {
 			errs = append(errs, errors.New("FLOWPILOT_WORKERS (scoped worker identities) is required in production"))
+		}
+		if !c.MFAProdApprovals {
+			errs = append(errs, errors.New("FLOWPILOT_MFA_PROD_APPROVALS=false is not allowed in production"))
 		}
 		if c.JobSigning != "ed25519" {
 			errs = append(errs, errors.New("FLOWPILOT_JOB_SIGNING=hmac is not allowed in production (workers would be able to forge jobs)"))

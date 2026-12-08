@@ -58,7 +58,7 @@ database and queue). Orchestrators restart on the first and route on the second.
 ### Reading a value or a secret file
 
 <!-- excerpt path="backend/internal/config/config.go" from="func env(k, def string) string {" to="^}" -->
-`backend/internal/config/config.go` lines 70–75
+`backend/internal/config/config.go` lines 85–90
 
 ```go
 func env(k, def string) string {
@@ -75,7 +75,7 @@ func env(k, def string) string {
 silently becoming an empty string.
 
 <!-- excerpt path="backend/internal/config/config.go" from="func secret(k string) (string, error) {" to="^}" -->
-`backend/internal/config/config.go` lines 78–87
+`backend/internal/config/config.go` lines 93–102
 
 ```go
 func secret(k string) (string, error) {
@@ -100,7 +100,7 @@ func secret(k string) (string, error) {
 ### Refusing to start with weak settings
 
 <!-- excerpt path="backend/internal/config/config.go" from="func (c *Config) validate() error {" to="^}" -->
-`backend/internal/config/config.go` lines 155–199
+`backend/internal/config/config.go` lines 183–230
 
 ```go
 func (c *Config) validate() error {
@@ -135,6 +135,9 @@ func (c *Config) validate() error {
 		}
 		if c.WorkersJSON == "" {
 			errs = append(errs, errors.New("FLOWPILOT_WORKERS (scoped worker identities) is required in production"))
+		}
+		if !c.MFAProdApprovals {
+			errs = append(errs, errors.New("FLOWPILOT_MFA_PROD_APPROVALS=false is not allowed in production"))
 		}
 		if c.JobSigning != "ed25519" {
 			errs = append(errs, errors.New("FLOWPILOT_JOB_SIGNING=hmac is not allowed in production (workers would be able to forge jobs)"))
@@ -174,7 +177,7 @@ func set[T string | []byte](v T) string {
 <!-- /excerpt -->
 
 <!-- excerpt path="backend/internal/config/redact.go" from="func (c Config) String() string {" to="^func \(c Config\) MarshalJSON" -->
-`backend/internal/config/redact.go` lines 55–67
+`backend/internal/config/redact.go` lines 56–68
 
 ```go
 func (c Config) String() string {
@@ -194,7 +197,7 @@ func (c Config) MarshalJSON() ([]byte, error) { return json.Marshal(c.SafeView()
 <!-- /excerpt -->
 
 <!-- excerpt path="backend/internal/config/redact.go" from="func (c Config) LogValue() slog.Value {" to="^}" -->
-`backend/internal/config/redact.go` lines 70–77
+`backend/internal/config/redact.go` lines 71–78
 
 ```go
 func (c Config) LogValue() slog.Value {
@@ -255,7 +258,7 @@ func New(w io.Writer, level, format string) *slog.Logger {
 ### Startup and graceful shutdown
 
 <!-- excerpt path="backend/cmd/api/main.go" from="func run() error {" lines="9" -->
-`backend/cmd/api/main.go` lines 45–53
+`backend/cmd/api/main.go` lines 46–54
 
 ```go
 func run() error {
@@ -271,7 +274,7 @@ func run() error {
 <!-- /excerpt -->
 
 <!-- excerpt path="backend/cmd/api/main.go" from="	errCh := make(chan error, 1)" to="^}" -->
-`backend/cmd/api/main.go` lines 258–274
+`backend/cmd/api/main.go` lines 274–290
 
 ```go
 	errCh := make(chan error, 1)
@@ -305,7 +308,7 @@ func run() error {
 ### Health checks
 
 <!-- excerpt path="backend/internal/httpapi/server.go" from="func (s *Server) ready(" to="^}" -->
-`backend/internal/httpapi/server.go` lines 181–193
+`backend/internal/httpapi/server.go` lines 201–213
 
 ```go
 func (s *Server) ready(w http.ResponseWriter, r *http.Request) {

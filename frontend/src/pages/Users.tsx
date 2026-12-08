@@ -58,7 +58,7 @@ export default function Users() {
       list.reload()
     } catch (e2) { setErr((e2 as Error).message) }
   }
-  const update = async (u: User, b: { roles?: string[]; disabled?: boolean; unlock?: boolean }) => {
+  const update = async (u: User, b: { roles?: string[]; disabled?: boolean; unlock?: boolean; resetMfa?: boolean }) => {
     try { await api.updateUser(u.id, b); toast.success('Saved'); list.reload() } catch (e) { toast.error((e as Error).message) }
   }
   const locked = (u: User) => !!u.lockedUntil && new Date(u.lockedUntil) > new Date()
@@ -71,7 +71,7 @@ export default function Users() {
           {list.error && <p className="text-destructive p-2 text-sm">{list.error.message}</p>}
           <Table>
             <TableHeader>
-              <TableRow><TableHead>User</TableHead><TableHead>Roles</TableHead><TableHead>Last login</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Active</TableHead></TableRow>
+              <TableRow><TableHead>User</TableHead><TableHead>Roles</TableHead><TableHead>Last login</TableHead><TableHead>2FA</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Active</TableHead></TableRow>
             </TableHeader>
             <TableBody>
               {(list.data ?? []).map((u) => {
@@ -80,7 +80,12 @@ export default function Users() {
                   <TableRow key={u.id}>
                     <TableCell><p className="font-medium">{u.name || u.email}</p><p className="text-muted-foreground text-xs">{u.email}{self && ' · you'}</p></TableCell>
                     <TableCell><RolePicker idPrefix={u.id} value={u.roles ?? []} disabled={self} onChange={(roles) => roles.length && update(u, { roles })} /></TableCell>
-                    <TableCell className="text-muted-foreground text-xs">{u.lastLoginAt ? ago(u.lastLoginAt) : 'never'}</TableCell>
+                    <TableCell className="text-muted-foreground text-xs">{u.lastLoginAt ? ago(u.lastLoginAt) : 'never'}{u.federated && <Badge variant="outline" className="ml-1">SSO</Badge>}</TableCell>
+                    <TableCell>
+                      {u.mfaEnabled
+                        ? <span className="flex items-center gap-1"><Badge variant="outline" className="text-emerald-700">On</Badge>{!self && <Button size="xs" variant="ghost" onClick={() => { if (window.confirm(`Reset two-factor authentication for ${u.email}? They must enroll again.`)) void update(u, { resetMfa: true }) }}>Reset</Button>}</span>
+                        : <Badge variant="secondary">Off</Badge>}
+                    </TableCell>
                     <TableCell>
                       {locked(u)
                         ? <Button size="xs" variant="outline" onClick={() => update(u, { unlock: true })}><LockOpen />Unlock</Button>

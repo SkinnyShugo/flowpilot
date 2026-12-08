@@ -10,6 +10,7 @@ import (
 )
 
 type memAuth struct {
+	idents   map[string]string // issuer+"\x00"+subject -> user id
 	users    map[string]model.User
 	rolePerm map[string][]string
 	tokens   map[string]model.RefreshToken // by id
@@ -17,13 +18,18 @@ type memAuth struct {
 
 func (m *Memory) a() *memAuth {
 	if m.auth == nil {
-		m.auth = &memAuth{users: map[string]model.User{}, rolePerm: map[string][]string{}, tokens: map[string]model.RefreshToken{}}
+		m.auth = &memAuth{idents: map[string]string{}, users: map[string]model.User{}, rolePerm: map[string][]string{}, tokens: map[string]model.RefreshToken{}}
 	}
 	return m.auth
 }
 
 func copyUser(u model.User) model.User {
 	u.Roles = slices.Clone(u.Roles)
+	u.MFARecovery = slices.Clone(u.MFARecovery)
+	if u.MFALockedUntil != nil {
+		t := *u.MFALockedUntil
+		u.MFALockedUntil = &t
+	}
 	if u.LockedUntil != nil {
 		t := *u.LockedUntil
 		u.LockedUntil = &t
@@ -59,7 +65,112 @@ func (m *Memory) UpdateUser(_ context.Context, u *model.User) error {
 	}
 	nu := copyUser(*u)
 	nu.Roles, nu.Email, nu.CreatedAt = cur.Roles, cur.Email, cur.CreatedAt
+	// MFA columns are owned by UpdateUserMFA / Consume* (same as Postgres).
+	nu.MFAEnabled, nu.MFASecret, nu.MFAPending, nu.MFARecovery = cur.MFAEnabled, cur.MFASecret, cur.MFAPending, cur.MFARecovery
+	nu.MFAFailed, nu.MFALockedUntil, nu.MFALastStep, nu.Federated = cur.MFAFailed, cur.MFALockedUntil, cur.MFALastStep, cur.Federated
 	m.a().users[u.ID] = nu
+	return nil
+}
+
+func (m *Memory) UpdateUserMFA(_ context.Context, u *model.User) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, ok := m.a().users[u.ID]
+	if !ok {
+		return ErrNotFound
+	}
+	c := copyUser(*u)
+	cur.MFAEnabled, cur.MFASecret, cur.MFAPending, cur.MFARecovery = c.MFAEnabled, c.MFASecret, c.MFAPending, c.MFARecovery
+	cur.MFAFailed, cur.MFALockedUntil = c.MFAFailed, c.MFALockedUntil
+	m.a().users[u.ID] = cur
+	return nil
+}
+
+func (m *Memory) ConsumeMFAStep(_ context.Context, userID string, step int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.a().users[userID]
+	if !ok || step <= u.MFALastStep {
+		return false, nil
+	}
+	u.MFALastStep = step
+	m.a().users[userID] = u
+	return true, nil
+}
+
+func (m *Memory) RecordMFAFailure(_ context.Context, userID string, max int, lockUntil time.Time) (*time.Time, int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.a().users[userID]
+	if !ok {
+		return nil, 0, ErrNotFound
+	}
+	u.MFAFailed++
+	if u.MFAFailed >= max {
+		t := lockUntil.UTC()
+		u.MFALockedUntil, u.MFAFailed = &t, 0
+	}
+	m.a().users[userID] = u
+	var lk *time.Time
+	if u.MFALockedUntil != nil {
+		t := *u.MFALockedUntil
+		lk = &t
+	}
+	return lk, u.MFAFailed, nil
+}
+
+func (m *Memory) ResetMFAFailures(_ context.Context, userID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.a().users[userID]
+	if !ok {
+		return ErrNotFound
+	}
+	u.MFAFailed, u.MFALockedUntil = 0, nil
+	m.a().users[userID] = u
+	return nil
+}
+
+func (m *Memory) ConsumeRecoveryCode(_ context.Context, userID, hash string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.a().users[userID]
+	if !ok {
+		return false, nil
+	}
+	i := slices.Index(u.MFARecovery, hash)
+	if i < 0 {
+		return false, nil
+	}
+	u.MFARecovery = slices.Delete(slices.Clone(u.MFARecovery), i, i+1)
+	m.a().users[userID] = u
+	return true, nil
+}
+
+func (m *Memory) GetIdentity(_ context.Context, issuer, subject string) (string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	id, ok := m.a().idents[issuer+"\x00"+subject]
+	if !ok {
+		return "", ErrNotFound
+	}
+	return id, nil
+}
+
+func (m *Memory) CreateIdentity(_ context.Context, issuer, subject, userID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := issuer + "\x00" + subject
+	if _, ok := m.a().idents[k]; ok {
+		return ErrConflict
+	}
+	u, ok := m.a().users[userID]
+	if !ok {
+		return ErrNotFound
+	}
+	m.a().idents[k] = userID
+	u.Federated = true
+	m.a().users[userID] = u
 	return nil
 }
 

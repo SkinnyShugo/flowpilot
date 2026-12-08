@@ -65,6 +65,8 @@ Hardening track (after 19):
 |---|---|---|---|
 | 21 | [Key providers: local, Vault, AWS KMS](21-kms.md) | KEK vs DEK, AAD in a KMS, fail closed, re-wrap | Go, Python, Vault, AWS |
 | 22 | [Ed25519 job signing](22-job-signing.md) | asymmetric job auth, replay and downgrade defences | Go, Python, crypto |
+| 23 | [MFA: TOTP and recovery codes](23-mfa-totp.md) | RFC 6238, replay CAS, atomic lockout, role enforcement | Go, SQL, React |
+| 24 | [OIDC single sign-on](24-oidc-sso.md) | auth code + PKCE, ID-token validation, JIT + group mapping | Go, Keycloak, React |
 
 ## How each lesson is built
 

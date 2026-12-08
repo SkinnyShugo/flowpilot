@@ -1,6 +1,6 @@
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import { useMemo, useState } from 'react'
-import { BarChart3, Bug, Code2, Database, Home, KeyRound, Moon, Plus, Search, ShieldCheck, Sun, Users as UsersIcon, Workflow as WorkflowIcon, ScrollText } from 'lucide-react'
+import { BarChart3, Bug, Code2, Database, Fingerprint, Home, KeyRound, LockKeyhole, Moon, Plus, Search, ShieldCheck, Sun, Users as UsersIcon, Workflow as WorkflowIcon, ScrollText } from 'lucide-react'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -20,6 +20,8 @@ const NAV = [
   { to: '/logs', label: 'Log Grid', icon: ScrollText },
   { to: '/code', label: 'Coding', icon: Code2 },
   { to: '/users', label: 'Users & roles', icon: UsersIcon, perm: 'users:manage' as const },
+  { to: '/settings/keys', label: 'Key management', icon: LockKeyhole, perm: 'secrets:manage' as const },
+  { to: '/account/security', label: 'Account security', icon: Fingerprint },
 ]
 
 const DOTS = ['bg-orange-500', 'bg-violet-500', 'bg-emerald-500', 'bg-sky-500', 'bg-rose-500']

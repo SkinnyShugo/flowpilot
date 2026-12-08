@@ -93,6 +93,13 @@ type Principal struct {
 	// AuthTime is when the user last proved their password in this session
 	// (server-side value from the refresh family). Zero means "not fresh".
 	AuthTime time.Time `json:"authTime,omitempty"`
+	// MFAEnabled: the user has an active second factor.
+	MFAEnabled bool `json:"mfaEnabled"`
+	// MFASetupRequired: the role requires MFA and none is enrolled; the
+	// principal has no permissions until enrollment completes.
+	MFASetupRequired bool `json:"mfaSetupRequired,omitempty"`
+	// HasPassword is false for SSO-only accounts (step-up then uses MFA only).
+	HasPassword bool `json:"hasPassword"`
 }
 
 // FreshWithin reports whether the principal re-authenticated within d.

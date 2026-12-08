@@ -62,7 +62,9 @@ func newFixture(t *testing.T) *fixture {
 	s := &Server{Store: st, Engine: eng, Queue: q, Keyring: kr, Signer: signer, Dispatcher: disp, Log: log,
 		Verifier:      &auth.Verifier{Secret: []byte(jwtSecret), Issuer: "flowpilot", Audience: "flowpilot-api"},
 		WebhookSecret: hookSecret, WebhookNonces: secrets.NewMemoryNonces(), CORSOrigins: []string{"http://localhost:5173"},
-		RateLimit: NewRateLimiter(1000, time.Minute)}
+		RateLimit: NewRateLimiter(1000, time.Minute),
+		// Pre-MFA tests run with MFA policy off; mfa_test.go covers the defaults.
+		MFARequiredRoles: []string{}, AllowProdApprovalWithoutMFA: true}
 	if err := st.SeedRBAC(context.Background(), auth.DefaultRolePermissions()); err != nil {
 		t.Fatal(err)
 	}

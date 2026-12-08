@@ -208,7 +208,7 @@ everything". `hmac.Equal` is constant time.
 ### The handler, in order
 
 <!-- excerpt path="backend/internal/httpapi/server.go" from="func (s *Server) sentryWebhook(" to="^}" -->
-`backend/internal/httpapi/server.go` lines 939–1013
+`backend/internal/httpapi/server.go` lines 963–1037
 
 ```go
 func (s *Server) sentryWebhook(w http.ResponseWriter, r *http.Request) {
@@ -303,7 +303,7 @@ func (s *Server) sentryWebhook(w http.ResponseWriter, r *http.Request) {
    never decide approvals.
 
 <!-- excerpt path="backend/internal/httpapi/server.go" from="func (s *Server) webhookGate(" to="^}" -->
-`backend/internal/httpapi/server.go` lines 691–707
+`backend/internal/httpapi/server.go` lines 715–731
 
 ```go
 func (s *Server) webhookGate(ctx context.Context, wf *model.Workflow) error {

@@ -87,11 +87,13 @@ Polls every 2 s while the run is live, appends new entries, keeps the last
 ### Approvals and step-up
 
 <!-- excerpt path="frontend/src/pages/Approvals.tsx" from="  const [stepUp, setStepUp]" to="^  }$" -->
-`frontend/src/pages/Approvals.tsx` lines 25–36
+`frontend/src/pages/Approvals.tsx` lines 25–38
 
 ```tsx
   const [stepUp, setStepUp] = useState<{ id: string; d: 'approve' | 'reject'; sha?: string } | null>(null)
   const [password, setPassword] = useState('')
+  const [code, setCode] = useState('')
+  const { user } = useAuth()
   const decide = async (id: string, d: 'approve' | 'reject', sha?: string) => {
     try {
       await api.decide(id, d, comments[id] ?? '', sha)
@@ -106,13 +108,13 @@ Polls every 2 s while the run is live, appends new entries, keeps the last
 <!-- /excerpt -->
 
 <!-- excerpt path="frontend/src/pages/Approvals.tsx" from="  const confirmStepUp = async" to="^  }$" -->
-`frontend/src/pages/Approvals.tsx` lines 37–49
+`frontend/src/pages/Approvals.tsx` lines 39–52
 
 ```tsx
   const confirmStepUp = async () => {
     if (!stepUp) return
     try {
-      await api.reauth(password)
+      await api.reauth(password, user?.mfaEnabled ? code : undefined)
       const s = stepUp
       setStepUp(null)
       await decide(s.id, s.d, s.sha)
@@ -120,6 +122,7 @@ Polls every 2 s while the run is live, appends new entries, keeps the last
       toast.error((e as Error).message)
     } finally {
       setPassword('')
+      setCode('')
     }
   }
 ```

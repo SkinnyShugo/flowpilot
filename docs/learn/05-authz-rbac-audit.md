@@ -73,7 +73,7 @@ are ignored (rank −1), so a typo never grants anything. The Sentry module's
 ### The principal
 
 <!-- excerpt path="backend/internal/auth/rbac.go" from="func (p *Principal) FreshWithin(" to="^func \(p \*Principal\) Actor" -->
-`backend/internal/auth/rbac.go` lines 99–109
+`backend/internal/auth/rbac.go` lines 106–116
 
 ```go
 func (p *Principal) FreshWithin(d time.Duration, now time.Time) bool {
@@ -99,7 +99,7 @@ func (p *Principal) Actor() string { return "user:" + p.Subject }
 ### Resolve from the database on every request
 
 <!-- excerpt path="backend/internal/httpapi/authapi.go" from="func (s *Server) ResolvePrincipal(" to="^}" -->
-`backend/internal/httpapi/authapi.go` lines 65–80
+`backend/internal/httpapi/authapi.go` lines 65–84
 
 ```go
 func (s *Server) ResolvePrincipal(ctx context.Context, c *auth.Claims) (*auth.Principal, error) {
@@ -115,8 +115,12 @@ func (s *Server) ResolvePrincipal(ctx context.Context, c *auth.Claims) (*auth.Pr
 	if err != nil {
 		return nil, err
 	}
+	setup := !u.MFAEnabled && s.mfaRequiredFor(u.Roles)
+	if setup {
+		perms = []string{} // deny everything until MFA is enrolled
+	}
 	return &auth.Principal{Subject: u.ID, Name: u.Name, Email: u.Email, Roles: u.Roles, Permissions: perms, SessionID: c.Sid,
-		Tenant: c.Tid, AuthTime: authTime}, nil
+		Tenant: c.Tid, AuthTime: authTime, MFAEnabled: u.MFAEnabled, MFASetupRequired: setup, HasPassword: u.PasswordHash != ""}, nil
 }
 ```
 <!-- /excerpt -->
@@ -128,7 +132,7 @@ next request, because permissions come from `UserPermissions`, not from claims.
 ### Approvals: permission is necessary, not sufficient
 
 <!-- excerpt path="backend/internal/httpapi/server.go" from="func (s *Server) decide(" to="^	// PR-bound approvals" -->
-`backend/internal/httpapi/server.go` lines 585–651
+`backend/internal/httpapi/server.go` lines 605–675
 
 ```go
 func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
@@ -185,7 +189,11 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, 403, "forbidden: you started this run, another approver must decide")
 		return
 	}
-	// Production approvals need a fresh password proof (step-up).
+	// Production approvals need MFA (when enforced) and a fresh step-up.
+	if kind == engine.ApprovalProduction && req.Decision == "approve" && !s.AllowProdApprovalWithoutMFA && !p.MFAEnabled && !p.Dev {
+		deny(403, "mfa_required", "forbidden: production approvals require multi-factor authentication; enroll MFA first")
+		return
+	}
 	if kind == engine.ApprovalProduction && req.Decision == "approve" {
 		maxAge := s.FreshSession
 		if maxAge <= 0 {
@@ -219,7 +227,7 @@ Walk through:
 ### The audit trail
 
 <!-- excerpt path="backend/internal/httpapi/authapi.go" from="func (s *Server) authAudit(" to="^}" -->
-`backend/internal/httpapi/authapi.go` lines 117–124
+`backend/internal/httpapi/authapi.go` lines 121–128
 
 ```go
 func (s *Server) authAudit(r *http.Request, action, actor string, details map[string]any) {

@@ -71,6 +71,9 @@ export interface User {
   roles: string[]
   disabled: boolean
   lockedUntil?: string
+  mfaEnabled?: boolean
+  /** Has at least one SSO (OIDC) identity. */
+  federated?: boolean
   createdAt: string
   lastLoginAt?: string
 }

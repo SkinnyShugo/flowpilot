@@ -241,6 +241,18 @@ type User struct {
 	LockedUntil  *time.Time `json:"lockedUntil,omitempty"`
 	CreatedAt    time.Time  `json:"createdAt"`
 	LastLoginAt  *time.Time `json:"lastLoginAt,omitempty"`
+
+	// MFA. Secrets are envelope-encrypted (AAD "mfa:"+id / "mfa-pending:"+id);
+	// recovery codes are Argon2id hashes. Only MFAEnabled is ever serialised.
+	MFAEnabled     bool       `json:"mfaEnabled"`
+	MFASecret      string     `json:"-"`
+	MFAPending     string     `json:"-"`
+	MFARecovery    []string   `json:"-"`
+	MFAFailed      int        `json:"-"`
+	MFALockedUntil *time.Time `json:"-"`
+	MFALastStep    int64      `json:"-"`
+	// Federated is true for users that have at least one OIDC identity.
+	Federated bool `json:"federated,omitempty"`
 }
 
 // RefreshToken is a rotating refresh token. Only the SHA-256 hash of the
