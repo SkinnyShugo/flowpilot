@@ -162,6 +162,9 @@ func ValidateForPublish(def model.Definition) error {
 			if n.Uses == "" && str(n, "prompt") == "" {
 				return fmt.Errorf("node %q (%s) needs config.prompt", n.ID, n.Type)
 			}
+			if _, _, err := AIEngineConfig(n.Config); err != nil {
+				return fmt.Errorf("node %q (%s): %w", n.ID, n.Type, err)
+			}
 		case model.NodeValidate:
 			if n.Uses == "" {
 				if req, _ := n.Config["required"].([]any); len(req) == 0 {

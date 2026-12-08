@@ -132,17 +132,31 @@ func Register(r *engine.Registry, d *Dispatcher, n notify.Notifier) {
 		if m := engine.StringConfig(cfg, "model", ""); m != "" {
 			prov.Model = m
 		}
+		eng, tools, err := engine.AIEngineConfig(cfg)
+		if err != nil {
+			return engine.Result{}, err
+		}
+		if eng == engine.AIEngineLangChain && prov.Options["langchain"] != true {
+			return engine.Result{}, errors.New("this provider does not allow the LangChain engine: enable it on the Providers page")
+		}
 		payload := map[string]any{
 			"system":      Render(engine.StringConfig(cfg, "system", "You are a precise assistant."), sc.Inputs),
 			"prompt":      Render(engine.StringConfig(cfg, "prompt", ""), sc.Inputs),
 			"json_output": cfg["json"] == true,
 			"max_tokens":  cfg["maxTokens"],
 			"temperature": cfg["temperature"],
+			"engine":      eng,
+		}
+		if len(tools) > 0 {
+			payload["tools"] = tools
+			if tc := engine.StringConfig(cfg, "toolChoice", ""); tc != "" {
+				payload["tool_choice"] = tc
+			}
 		}
 		if payload["prompt"] == "" {
 			return engine.Result{}, errors.New("ai_process node needs config.prompt")
 		}
-		sc.Log("info", "dispatching AI job", map[string]any{"provider": prov.Kind, "model": prov.Model})
+		sc.Log("info", "dispatching AI job", map[string]any{"provider": prov.Kind, "model": prov.Model, "engine": eng})
 		out, err := d.Do(ctx, queue.JobAIComplete, prov, sc.Run.ID, sc.Node.ID, payload)
 		if err != nil {
 			return engine.Result{}, err

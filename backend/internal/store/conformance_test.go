@@ -94,3 +94,31 @@ func TestStoreContractAuthTime(t *testing.T) {
 		})
 	}
 }
+
+func TestStoreContractSetProviderOption(t *testing.T) {
+	for name, st := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			id := uuid.NewString()
+			now := time.Now().UTC()
+			if err := st.CreateProvider(ctx, &model.Provider{ID: id, Name: "p-" + id[:8], Kind: "ollama", DefaultModel: "m",
+				Options: map[string]any{"timeout": float64(30)}, EncryptedKey: "env", CreatedAt: now, UpdatedAt: now}); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.SetProviderOption(ctx, id, "langchain", true); err != nil {
+				t.Fatal(err)
+			}
+			p, err := st.GetProvider(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.Options["langchain"] != true || p.Options["timeout"] != float64(30) || p.EncryptedKey != "env" {
+				t.Fatalf("options not merged / key lost: %+v", p.Options)
+			}
+			if err := st.SetProviderOption(ctx, uuid.NewString(), "langchain", true); err != store.ErrNotFound {
+				t.Fatalf("unknown id: %v", err)
+			}
+			_ = st.DeleteProvider(ctx, id)
+		})
+	}
+}

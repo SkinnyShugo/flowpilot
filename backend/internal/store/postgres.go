@@ -331,6 +331,18 @@ func (p *Postgres) ListProviders(ctx context.Context) ([]model.Provider, error) 
 	return out, rows.Err()
 }
 
+func (p *Postgres) SetProviderOption(ctx context.Context, id, key string, value any) error {
+	ct, err := p.pool.Exec(ctx, `UPDATE providers SET options = options || jsonb_build_object($2::text, $3::jsonb), updated_at = now() WHERE id=$1`,
+		id, key, js(value))
+	if err != nil {
+		return mapErr(err)
+	}
+	if ct.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (p *Postgres) DeleteProvider(ctx context.Context, id string) error {
 	ct, err := p.pool.Exec(ctx, `DELETE FROM providers WHERE id=$1`, id)
 	if err != nil {

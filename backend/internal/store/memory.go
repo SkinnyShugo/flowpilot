@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/SkinnyShugo/flowpilot/backend/internal/model"
 )
@@ -260,6 +261,23 @@ func (m *Memory) ListProviders(_ context.Context) ([]model.Provider, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+func (m *Memory) SetProviderOption(_ context.Context, id, key string, value any) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, ok := m.providers[id]
+	if !ok {
+		return ErrNotFound
+	}
+	opts := map[string]any{}
+	for k, v := range p.Options {
+		opts[k] = v
+	}
+	opts[key] = value
+	p.Options, p.UpdatedAt = opts, time.Now().UTC()
+	m.providers[id] = p
+	return nil
 }
 
 func (m *Memory) DeleteProvider(_ context.Context, id string) error {

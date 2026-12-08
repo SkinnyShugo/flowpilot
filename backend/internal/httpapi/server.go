@@ -106,6 +106,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/v1/providers", R(auth.PermWorkflowsRead, s.listProviders))
 	api.HandleFunc("POST /api/v1/providers", R(auth.PermProvidersManage, s.createProvider))
 	api.HandleFunc("DELETE /api/v1/providers/{id}", R(auth.PermProvidersManage, s.deleteProvider))
+	api.HandleFunc("PUT /api/v1/providers/{id}/langchain", R(auth.PermProvidersManage, s.setProviderLangChain))
 	api.HandleFunc("POST /api/v1/providers/{id}/test", R(auth.PermProvidersManage, s.testProvider))
 	api.HandleFunc("GET /api/v1/issues", R(auth.PermIssuesRead, s.listIssues))
 	api.HandleFunc("GET /api/v1/users", R(auth.PermUsersManage, s.listUsers))
@@ -798,6 +799,12 @@ func (s *Server) createProvider(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, 400, err.Error())
 		return
 	}
+	if v, ok := req.Options["langchain"]; ok {
+		if _, isBool := v.(bool); !isBool {
+			errJSON(w, 400, "options.langchain must be a boolean")
+			return
+		}
+	}
 	if req.APIKey == "" && req.Kind != "ollama" && req.Kind != "local" {
 		errJSON(w, 400, "apiKey is required for remote providers")
 		return
@@ -824,6 +831,30 @@ func (s *Server) createProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, "provider.create", "provider:"+p.ID, "", map[string]any{"name": p.Name, "kind": p.Kind})
 	writeJSON(w, 201, p) // EncryptedKey has json:"-"
+}
+
+// setProviderLangChain toggles the optional LangChain engine for one provider.
+// The worker must also have the [langchain] extra and FLOWPILOT_LANGCHAIN_ENABLED=1.
+func (s *Server) setProviderLangChain(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := decode(r, &req); err != nil || req.Enabled == nil {
+		errJSON(w, 400, `body must be {"enabled": true|false}`)
+		return
+	}
+	id := r.PathValue("id")
+	if err := s.Store.SetProviderOption(r.Context(), id, "langchain", *req.Enabled); err != nil {
+		s.storeErr(w, err)
+		return
+	}
+	s.audit(r, "provider.update", "provider:"+id, "", map[string]any{"langchain": *req.Enabled})
+	p, err := s.Store.GetProvider(r.Context(), id)
+	if err != nil {
+		s.storeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, p) // EncryptedKey has json:"-"
 }
 
 func (s *Server) deleteProvider(w http.ResponseWriter, r *http.Request) {

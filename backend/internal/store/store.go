@@ -41,6 +41,8 @@ type Store interface {
 	GetProvider(ctx context.Context, id string) (*model.Provider, error)
 	ListProviders(ctx context.Context) ([]model.Provider, error)
 	DeleteProvider(ctx context.Context, id string) error
+	// SetProviderOption sets one key of Provider.Options (e.g. "langchain").
+	SetProviderOption(ctx context.Context, id, key string, value any) error
 
 	// ClaimIssue records that a Sentry issue fingerprint is being handled.
 	// It returns false if the key was already claimed, which is how the
