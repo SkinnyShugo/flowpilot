@@ -2,8 +2,10 @@ package autofix
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/SkinnyShugo/flowpilot/backend/internal/model"
 	"os"
 	"regexp"
 	"sort"
@@ -159,7 +161,9 @@ func Register(r *engine.Registry, d *Deps) {
 	r.Register("sentry.hunt", engine.HandlerFunc(d.hunt))
 	r.Register("sentry.scope", engine.HandlerFunc(d.scope))
 	r.Register("sentry.plan", engine.HandlerFunc(d.plan))
+	r.Register("sentry.validate_plan", engine.HandlerFunc(d.validatePlan))
 	r.Register("sentry.fix", engine.HandlerFunc(d.fix))
+	r.Register("sentry.diff_guard", engine.HandlerFunc(d.diffGuard))
 	r.Register("sentry.test", engine.HandlerFunc(d.test))
 	r.Register("sentry.pr", engine.HandlerFunc(d.pr))
 	r.Register("sentry.staging_merge", engine.HandlerFunc(d.stagingMerge))
@@ -384,16 +388,79 @@ func (d *Deps) plan(ctx context.Context, sc *engine.StepContext) (engine.Result,
 	return engine.Result{Output: out}, nil
 }
 
+// planFrom returns the plan that passed Validate Plan upstream. A plan that
+// did not pass the sanitizer is never used (typed trust, not node ids).
 func planFrom(sc *engine.StepContext) (*Plan, error) {
-	raw, ok := engine.Resolve(sc.Inputs, "plan.plan")
-	if !ok {
-		return nil, errors.New("no plan available")
+	out, ok := sc.AncestorFromUses(engine.UsesValidatePlan)
+	if !ok || out["validated"] != true {
+		return nil, errors.New("plan has not passed Validate Plan")
 	}
+	return planValue(out["plan"])
+}
+
+func planValue(raw any) (*Plan, error) {
 	if p, ok := raw.(*Plan); ok {
 		return p, nil
 	}
-	m, _ := raw.(map[string]any)
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return nil, errors.New("no plan available")
+	}
 	return ParsePlan(map[string]any{"json": m}, strs(m["files"]))
+}
+
+// ---- 4b. validate_plan: trust boundary between model text and a usable plan.
+// Re-parses the plan against the files the scope stage selected.
+func (d *Deps) validatePlan(_ context.Context, sc *engine.StepContext) (engine.Result, error) {
+	planOut, ok := sc.FromUses(engine.UsesPlan)
+	if !ok {
+		return engine.Result{}, errors.New("validate_plan needs a plan node as its input")
+	}
+	scope, ok := sc.AncestorFromUses("sentry.scope")
+	if !ok {
+		return engine.Result{}, errors.New("validate_plan needs a scope stage upstream")
+	}
+	raw := planOut["plan"]
+	if p, ok := raw.(*Plan); ok {
+		b, _ := json.Marshal(p)
+		var m map[string]any
+		_ = json.Unmarshal(b, &m)
+		raw = m
+	}
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return engine.Result{}, errors.New("plan output is not an object")
+	}
+	p, err := ParsePlan(map[string]any{"json": m}, strs(scope["files"]))
+	if err != nil {
+		return engine.Result{}, fmt.Errorf("plan rejected: %w", err)
+	}
+	return engine.Result{Output: map[string]any{"plan": p, "validated": true, "files": p.Files}}, nil
+}
+
+// ---- 5b. diff_guard: re-validate the model's edits against a clean checkout.
+func (d *Deps) diffGuard(ctx context.Context, sc *engine.StepContext) (engine.Result, error) {
+	in, err := ParseInput(sc.Run.Input)
+	if err != nil {
+		return engine.Result{}, err
+	}
+	fixOut, ok := sc.FromUses(engine.UsesFix)
+	if !ok {
+		return engine.Result{}, errors.New("diff_guard needs a fix node as its input")
+	}
+	p, err := planFrom(sc)
+	if err != nil {
+		return engine.Result{}, err
+	}
+	edits := editsFrom(fixOut["edits"])
+	repo, err := d.Work.Checkout(ctx, sc.Run.ID, in.Repo, in.BaseBranch)
+	if err != nil {
+		return engine.Result{}, err
+	}
+	if err := validateEdits(repo, edits, p.Files); err != nil {
+		return engine.Result{}, fmt.Errorf("diff guard: %w", err)
+	}
+	return engine.Result{Output: map[string]any{"edits": edits, "guarded": true}}, nil
 }
 
 // ---- 5. fix: AI edits (untrusted) -> validated, scope-locked, test required.
@@ -477,7 +544,11 @@ func (d *Deps) test(ctx context.Context, sc *engine.StepContext) (engine.Result,
 	if len(d.testCommands(in.Repo)) == 0 {
 		return engine.Result{}, fmt.Errorf("no test commands configured for %s in FLOWPILOT_REPO_POLICIES (operator config only)", in.Repo)
 	}
-	edits := editsFrom(sc.Inputs["fix"]["edits"])
+	guarded, ok := sc.FromUses(engine.UsesDiffGuard)
+	if !ok || guarded["guarded"] != true {
+		return engine.Result{}, errors.New("tests only run on edits that passed Diff Guard")
+	}
+	edits := editsFrom(guarded["edits"])
 	for attempt := 1; attempt <= 2; attempt++ {
 		repo, err := d.Work.Checkout(ctx, sc.Run.ID, in.Repo, in.BaseBranch)
 		if err != nil {
@@ -525,6 +596,12 @@ func (d *Deps) test(ctx context.Context, sc *engine.StepContext) (engine.Result,
 
 // ---- 7. pr: branch fix/sentry-<id>, commit, push, PR into staging.
 func (d *Deps) pr(ctx context.Context, sc *engine.StepContext) (engine.Result, error) {
+	// Explicit pass edge: the PR is opened only from a succeeded test node
+	// that reports passed=true (never from a skipped or failed test).
+	tested, ok := sc.FromUses(engine.UsesTest)
+	if !ok || tested["passed"] != true {
+		return engine.Result{}, errors.New("refusing to open a PR: tests did not pass")
+	}
 	in, err := ParseInput(sc.Run.Input)
 	if err != nil {
 		return engine.Result{}, err
@@ -550,7 +627,7 @@ func (d *Deps) pr(ctx context.Context, sc *engine.StepContext) (engine.Result, e
 	if err != nil {
 		return engine.Result{}, err
 	}
-	paths, err := apply(repo, editsFrom(sc.Inputs["test"]["edits"]), p.Files)
+	paths, err := apply(repo, editsFrom(tested["edits"]), p.Files)
 	if err != nil {
 		return engine.Result{}, err
 	}
@@ -602,11 +679,16 @@ func (d *Deps) stagingMerge(ctx context.Context, sc *engine.StepContext) (engine
 		return engine.Result{}, err
 	}
 	pol := d.policy(in.Repo)
-	prOut := sc.Inputs["pr"]
+	prOut, ok := sc.AncestorFromUses(engine.UsesPR)
+	if !ok {
+		return engine.Result{}, errors.New("staging merge needs a PR stage upstream")
+	}
 	n := int(num(prOut, "number", 0))
+	// Only a real approval node (by type, upstream of this node) counts; a
+	// node merely named like one, or an AI node emitting approved=true, does not.
 	approved := false
-	for id, out := range sc.Inputs {
-		if strings.HasPrefix(id, "approve_staging") && out["approved"] == true {
+	for _, out := range sc.Ancestors(func(nd model.Node) bool { return nd.Type == model.NodeApproval }) {
+		if out["approved"] == true {
 			approved = true
 		}
 	}

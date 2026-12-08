@@ -31,8 +31,73 @@ type Result struct {
 type StepContext struct {
 	Run    *model.Run
 	Node   model.Node
+	Def    model.Definition          // the verified definition being executed
 	Inputs map[string]map[string]any // outputs of all completed nodes, by node ID
 	Log    func(level, msg string, fields map[string]any)
+}
+
+// FromUses returns the output of the succeeded DIRECT predecessor whose node
+// runs handler `uses`. Node ids are user-chosen, so trust-relevant data is
+// looked up by handler type and graph position, never by id alone: an AI node
+// renamed "diff_guard" cannot impersonate the guard.
+func (s *StepContext) FromUses(uses string) (map[string]any, bool) {
+	byID := map[string]model.Node{}
+	for _, n := range s.Def.Nodes {
+		byID[n.ID] = n
+	}
+	for _, e := range s.Def.Edges {
+		if e.To != s.Node.ID || byID[e.From].Uses != uses {
+			continue
+		}
+		if st := s.Run.Steps[e.From]; st != nil && st.Status == model.StatusSucceeded {
+			if out, ok := s.Inputs[e.From]; ok {
+				return out, true
+			}
+		}
+	}
+	return nil, false
+}
+
+// AncestorFromUses is FromUses over all (transitive) predecessors.
+func (s *StepContext) AncestorFromUses(uses string) (map[string]any, bool) {
+	outs := s.Ancestors(func(n model.Node) bool { return n.Uses == uses })
+	if len(outs) == 0 {
+		return nil, false
+	}
+	return outs[0], true
+}
+
+// Ancestors returns the outputs of succeeded transitive predecessors that
+// match pred (nearest first).
+func (s *StepContext) Ancestors(pred func(model.Node) bool) []map[string]any {
+	byID := map[string]model.Node{}
+	for _, n := range s.Def.Nodes {
+		byID[n.ID] = n
+	}
+	rev := map[string][]string{}
+	for _, e := range s.Def.Edges {
+		rev[e.To] = append(rev[e.To], e.From)
+	}
+	var out []map[string]any
+	seen := map[string]bool{}
+	queue := append([]string{}, rev[s.Node.ID]...)
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if seen[cur] {
+			continue
+		}
+		seen[cur] = true
+		if pred(byID[cur]) {
+			if st := s.Run.Steps[cur]; st != nil && st.Status == model.StatusSucceeded {
+				if o, ok := s.Inputs[cur]; ok {
+					out = append(out, o)
+				}
+			}
+		}
+		queue = append(queue, rev[cur]...)
+	}
+	return out
 }
 
 // Upstream returns a value from a previous node's output.

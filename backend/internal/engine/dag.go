@@ -195,5 +195,5 @@ func ValidateForPublish(def model.Definition) error {
 			return fmt.Errorf("node %q is not reachable from the trigger", n.ID)
 		}
 	}
-	return nil
+	return ValidateSecurity(def)
 }

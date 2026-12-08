@@ -153,6 +153,12 @@ func (e *Engine) Execute(ctx context.Context, runID string) error {
 			return e.fail(ctx, run, "", fmt.Errorf("workflow signature: %w", err))
 		}
 	}
+	// Fresh validation (structure + security invariants) after the signature
+	// check on every execution/resume, not only at publish: rules may have
+	// tightened since, and a validly signed graph must still be safe.
+	if err := ValidateForRun(wf.Definition); err != nil {
+		return e.fail(ctx, run, "", fmt.Errorf("workflow failed validation: %w", err))
+	}
 	order, err := TopoSort(wf.Definition)
 	if err != nil {
 		return e.fail(ctx, run, "", err)
@@ -184,11 +190,16 @@ func (e *Engine) Execute(ctx context.Context, runID string) error {
 		// succeeded and, for if_else sources, the branch matched). Nodes on
 		// the untaken branch are skipped, and the skip propagates.
 		if in := incoming[id]; len(in) > 0 {
-			active := false
+			active, all := false, true
 			for _, edge := range in {
 				if edgeActive(edge, run.Steps[edge.From]) {
 					active = true
+				} else {
+					all = false
 				}
+			}
+			if AllOfUses[nodes[id].Uses] || nodes[id].Config["join"] == "all" {
+				active = all // all-of join: every input must be active
 			}
 			if !active {
 				st.Status = model.StatusSkipped
@@ -196,7 +207,7 @@ func (e *Engine) Execute(ctx context.Context, runID string) error {
 			}
 		}
 		node := nodes[id]
-		paused, halted, err := e.runStep(ctx, run, node)
+		paused, halted, err := e.runStep(ctx, run, node, wf.Definition)
 		if err != nil {
 			return e.fail(ctx, run, id, err)
 		}
@@ -238,7 +249,7 @@ func (e *Engine) inputs(run *model.Run) map[string]map[string]any {
 }
 
 // runStep executes one node with retries. Returns paused=true when a gate was raised.
-func (e *Engine) runStep(ctx context.Context, run *model.Run, node model.Node) (paused, halted bool, err error) {
+func (e *Engine) runStep(ctx context.Context, run *model.Run, node model.Node, def model.Definition) (paused, halted bool, err error) {
 	h, err := e.registry.Resolve(node)
 	if err != nil {
 		return false, false, err
@@ -256,7 +267,7 @@ func (e *Engine) runStep(ctx context.Context, run *model.Run, node model.Node) (
 	}
 	e.logRun(ctx, run.ID, node.ID, "info", "step started", map[string]any{"name": node.Name, "uses": node.Uses})
 
-	sc := &StepContext{Run: run, Node: node, Inputs: e.inputs(run), Log: func(level, msg string, f map[string]any) {
+	sc := &StepContext{Run: run, Node: node, Def: def, Inputs: e.inputs(run), Log: func(level, msg string, f map[string]any) {
 		e.logRun(ctx, run.ID, node.ID, level, msg, f)
 	}}
 	var res Result
