@@ -31,8 +31,14 @@ fresh random values; nothing is hard-coded.
 
 First login: set `FLOWPILOT_BOOTSTRAP_ADMIN_EMAIL` and
 `FLOWPILOT_BOOTSTRAP_ADMIN_PASSWORD_FILE` (a file, never an env var). The admin
-is created only when the users table is empty. Create other users via
-`POST /api/v1/users` (Admin).
+is created only when the users table is empty. Create other users on the
+**Users** page (Admin, `users:manage`) or via `POST /api/v1/users`.
+
+Workers need a scoped identity in production (§7a):
+`FLOWPILOT_JOB_HMAC_KEY=... make worker-key ID=worker-1 TENANT=default` prints
+`FLOWPILOT_WORKER_ID/TENANT/KEY` for that worker only; list it in the API's
+`FLOWPILOT_WORKERS`. In development you can leave both unset (shared-key mode,
+with a warning).
 
 `FLOWPILOT_DEV_AUTH=true` (development only, refused when
 `FLOWPILOT_ENV=production`) makes requests *without* a token act as a dev admin.
@@ -43,6 +49,30 @@ is created only when the users table is empty. Create other users via
 make test         # go test -race ./... ; pytest ; vitest
 make security     # govulncheck, gosec, bandit, pip-audit, npm audit (see SECURITY.md §6)
 ```
+
+Optional real-server tests (skipped when unset; **the targets are wiped**, use
+throwaway databases):
+
+```bash
+FLOWPILOT_TEST_DATABASE_URL=postgres://user:pass@127.0.0.1:5432/fp_test?sslmode=disable \
+FLOWPILOT_TEST_REDIS_URL=redis://:pass@127.0.0.1:6379/15 \
+  go test -race ./internal/store/ ./internal/queue/
+```
+
+End-to-end check (what SECURITY.md §6 reports): start Postgres + Redis, the API
+with `FLOWPILOT_STORE=postgres`, `FLOWPILOT_DEV_AUTH` **unset**, a bootstrap
+admin password file and `FLOWPILOT_WORKERS`; a worker with its own
+`FLOWPILOT_WORKER_*`; a local fake LLM as a `local` provider. Then drive the API
+as a client: login → CSRF refresh → create users → RBAC 403s → provider test →
+publish + run the onboarding template → gate workflow with a second approver →
+audit → logout. Start processes with a clean environment (`env -i ...`) so a
+stray `FLOWPILOT_DEV_AUTH` in your shell cannot leak in, and grep the logs for
+every secret value afterwards.
+
+Migrations are embedded (`backend/internal/store/migrations`, applied in order
+at startup): `0001_init`, `0002_auth`, `0003_auth_time` (server-side
+`auth_time` per session family), `0004_integrity` (state seals, append-only
+`audit_log`/`run_logs`, immutable decided approvals).
 
 ## 4. Architecture
 
@@ -72,6 +102,29 @@ make security     # govulncheck, gosec, bandit, pip-audit, npm audit (see SECURI
   produced a `commitSha`, the approve request must echo that SHA.
 - Node types: `trigger`, `validate`, `identify`, `ai_process`, `ai_task`,
   `action` (`uses:` a registered handler), `if_else`, `approval`, `notify`.
+- **Joins**: a node runs when any input is active; guarded handlers (and
+  `config.join: "all"`) require all inputs. Edges may carry optional
+  `sourcePort`/`targetPort`.
+- **Security invariants** (`engine/invariants.go`) run at publish **and on every
+  run after signature verification** (`ValidateForRun`): Create PR has a single
+  input from a passing Run Tests, tests sit behind Diff Guard, Diff Guard behind
+  Validate Plan, approvals have a role floor, test commands cannot come from
+  node config. Trust between steps is looked up by handler type (`uses`), never
+  by node id.
+- **Run identity**: publishing records a signed publication (publisher, frozen
+  delegable perms, 90-day expiry). Runs execute with those perms ∩ the
+  publisher's current perms. Re-publish after changing roles or after the v2
+  signature change.
+- **State seals**: runs and approvals carry an HMAC seal (key derived from the
+  signing key); a DB edit makes the engine refuse the row (`ErrStateTampered`).
+
+### Builder
+
+Workflows → open a draft. Drag nodes from the palette onto the canvas, connect
+handles (edges animate orange), select + `Delete`/`Backspace` to remove,
+`Ctrl/Cmd+Z` / `Ctrl/Cmd+Shift+Z` for undo/redo. Node settings are validated
+with zod in the side panel; server validation errors from save/publish are
+shown inline on the offending node. Publishing needs `workflows:publish`.
 
 ## 6. Cryptography (standard libraries only)
 
@@ -104,25 +157,55 @@ Go and Python interoperate (test vectors in both test suites).
 - **RBAC** lives in the DB (`roles`, `permissions`, `role_permissions`,
   `user_roles`), seeded from `auth.DefaultRolePermissions()` at startup:
 
-| Permission | Admin | Workflow Editor | Developer | Approver | Viewer |
-|---|---|---|---|---|---|
-| workflows:read | ✓ | ✓ | ✓ | ✓ | ✓ |
-| workflows:create / edit / run | ✓ | ✓ | ✓ | | |
-| workflows:publish | ✓ | ✓ | | | |
-| workflows:manage_all (others' workflows) | ✓ | | | | |
-| approvals:decide | ✓ | | | ✓ | |
-| providers:manage, secrets:manage, users:manage, audit:read | ✓ | | | | |
-| issues:read | ✓ | ✓ | ✓ | ✓ | |
+| Permission | Admin | Workflow Editor | Developer | Approver | Operator | Viewer |
+|---|---|---|---|---|---|---|
+| workflows:read | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| workflows:run | ✓ | ✓ | ✓ | | ✓ | |
+| workflows:create / edit | ✓ | ✓ | ✓ | | | |
+| workflows:publish | ✓ | ✓ | | | | |
+| workflows:manage_all (others' workflows) | ✓ | | | | | |
+| approvals:decide | ✓ | | | ✓ | | |
+| providers:manage, secrets:manage, users:manage, audit:read | ✓ | | | | | |
+| issues:read | ✓ | ✓ | ✓ | ✓ | ✓ | |
+
+Role ranks (approval `minRole` floors): viewer 0 < operator 1 < developer =
+workflow_editor 2 < approver 3 < admin 4. The Sentry module's
+`release_manager` maps to **approver**.
+
+- **Tenant / auth_time**: access tokens carry `tid` (`FLOWPILOT_TENANT`,
+  default `default`) and `auth_time`. The authoritative `auth_time` is stored
+  per session family, survives refresh rotation, and is only bumped by
+  `POST /api/v1/auth/reauth` (password).
+- **Approvals**: policy (`kind`, `minRole`, `separationOfDuties`,
+  `requireFreshSession`) comes from the signed node. Production approvals need
+  a session younger than 10 min (else 401 `reauth_required`; the UI prompts for
+  the password). PR-bound approvals fetch the PR author, commit emails and head
+  SHA from GitHub; with no VCS configured they fail closed (503).
 
 - **Deny by default**: every API route is wrapped in `auth.Require(perm)`
   (test-enforced). Object-level checks: only the owner (or `workflows:manage_all`)
   may edit/publish/delete a workflow; only the initiator (or admin) may cancel a run.
-- **Workers** authenticate to the API's queue with the shared HMAC key; jobs carry
-  the initiating actor (`user:<id>` / `system:<component>`) for audit.
+- **Workers** (§7a) verify API-signed jobs and sign results with their own
+  scoped key; jobs carry the initiating actor (`user:<id>` / `system:<component>`) for audit.
 - **OIDC**: `auth.IdentityProvider` is a placeholder interface (code flow + PKCE,
   JWKS validation, explicit group→role mapping). Not implemented.
 - The UI hides actions you lack permission for. **This is UX only**; the server
   enforces everything.
+
+## 7a. Scoped workers and per-tenant queues
+
+- Jobs go to the Redis stream `flowpilot:jobs:<tenant>`; a worker reads only
+  `FLOWPILOT_TENANT`'s stream and drops jobs for another tenant.
+- API: `FLOWPILOT_WORKERS='{"worker-1":{"tenant":"default","jobTypes":["ai.complete","provider.test"]}}'`
+  (required when `FLOWPILOT_ENV=production`).
+- Worker: `FLOWPILOT_WORKER_ID`, `FLOWPILOT_WORKER_KEY` (= HMAC(job key,
+  `flowpilot:worker-key:v1\n<tenant>\n<id>`), from `make worker-key`), `FLOWPILOT_TENANT`.
+- A result is accepted only if its `kid` is a configured worker of the job's
+  tenant whose `jobTypes` includes the job type, it verifies with that worker's
+  key, and its `worker_id` equals the `kid`. Results for jobs this API instance
+  did not enqueue are refused.
+- Upgrade note: jobs left in the old un-suffixed `flowpilot:jobs` stream are
+  not consumed; drain workers before upgrading.
 
 ## 8. AI providers
 
