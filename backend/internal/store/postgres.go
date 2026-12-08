@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -27,9 +28,23 @@ func NewPostgres(ctx context.Context, dsn string) (*Postgres, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := pool.Ping(ctx); err != nil {
+	// Bounded startup wait: retry for up to 30s, then fail loudly instead of
+	// hanging silently on an unreachable database.
+	pctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	for {
+		err = pool.Ping(pctx)
+		if err == nil || pctx.Err() != nil {
+			break
+		}
+		select {
+		case <-pctx.Done():
+		case <-time.After(time.Second):
+		}
+	}
+	if err != nil {
 		pool.Close()
-		return nil, fmt.Errorf("ping postgres: %w", err)
+		return nil, fmt.Errorf("ping postgres (30s): %w", err)
 	}
 	if err := Migrate(ctx, pool); err != nil {
 		pool.Close()

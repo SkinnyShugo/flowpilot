@@ -133,7 +133,7 @@ the control exists in FlowPilot after the merge.
 | FP-P7 | OIDC/SSO and MFA not implemented | Medium | CONFIRMED (absent) | Implement `IdentityProvider`, WebAuthn/TOTP |
 | FP-P8 | Webhook timestamp is not covered by Sentry's HMAC; replay after the dedup TTL (24 h) is possible within the timestamp window only if headers are forged | Low | INFORMATIONAL | Keep the 10-min window + Request-ID dedup |
 | FP-P9 | ~~`config.Config` lacked redacting `String`/`LogValue`~~ **Fixed** (e5ae42a) | Low | RESOLVED | `TestSecConfigNeverLeaksSecrets` |
-| FP-P10 | Docker images and Compose not built/run in this assessment; TLS termination not provided | Medium | CONFIRMED (absent evidence) | Build in CI, add a TLS reverse proxy example |
+| FP-P10 | Docker/Compose: **built and run 2026-12-08** (Docker 26.1.5, Compose 2.26.1): all three images build; `docker compose up` reaches healthy api/web/worker/postgres/redis; login through nginx, provider test round-trip through the scoped worker. Found + fixed: API hung silently on an unreachable Postgres (now 30 s bounded retry), `.env.example` pointed `GITHUB_APP_PRIVATE_KEY_FILE` at a missing file. **Still open:** no TLS termination example, images not scanned (Trivy/Grype), no CI image build | Medium | PARTIAL | Add a TLS reverse proxy example, image scanning and a CI build |
 | FP-P11 | TensorFlow model loading (`FLOWPILOT_SEVERITY_MODEL`) trusts the file (Keras deserialization) | Low | POTENTIAL | Load only operator-controlled models; `safe_mode=True` |
 | FP-P12 | CSP for the SPA allows `'unsafe-inline'` styles (Monaco/Tailwind runtime) | Low | INFORMATIONAL | Nonce-based styles when feasible |
 | FP-P13 | SQL injection in store | – | NOT REPRODUCED | All queries parameterised (pgx); not fuzzed |
@@ -239,6 +239,6 @@ did not build. Now `/secrets/` (repo-root only); a clean clone builds and tests 
 
 ## 7. Not verified
 
-Docker image builds and Compose; live Sentry, GitHub and LLM provider calls;
+Docker image vulnerability scans and TLS; live Sentry, GitHub and LLM provider calls;
 the TensorFlow code path; browser behaviour of Secure cookies over plain HTTP
 on non-localhost hosts; load/DoS behaviour; the OIDC interface (stub).

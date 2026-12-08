@@ -74,6 +74,22 @@ at startup): `0001_init`, `0002_auth`, `0003_auth_time` (server-side
 `auth_time` per session family), `0004_integrity` (state seals, append-only
 `audit_log`/`run_logs`, immutable decided approvals).
 
+### Docker / Compose
+
+Verified 2026-12-08 with Docker 26.1.5 + Compose 2.26.1:
+
+```bash
+cp .env.example .env && make keygen >> .env      # then delete the placeholder lines keygen replaced
+make admin-password                               # ./secrets/admin_password (must be readable by the api container user)
+FLOWPILOT_JOB_HMAC_KEY=<from .env> make worker-key ID=worker-1 TENANT=default >> .env
+docker compose up -d --build                      # api :8080, web :3000 (127.0.0.1 only)
+```
+
+The API waits up to 30 s for Postgres at startup, then exits with an error.
+If containers cannot reach each other (`Operation timed out` between services),
+check for host firewall rules dropping bridge forwarding (e.g. a leftover
+`iptables-legacy` `FORWARD DROP` policy) — that is a host issue, not Compose.
+
 ## 4. Architecture
 
 - **backend/** (Go): `cmd/api` (HTTP API + orchestrator), `cmd/fpctl` (keygen,
