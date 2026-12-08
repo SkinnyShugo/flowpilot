@@ -85,8 +85,13 @@ type Workflow struct {
 	OwnerID     string     `json:"ownerId,omitempty"`
 	PublishedAt *time.Time `json:"publishedAt,omitempty"`
 	PublishedBy string     `json:"publishedBy,omitempty"`
-	CreatedAt   time.Time  `json:"createdAt"`
-	UpdatedAt   time.Time  `json:"updatedAt"`
+	// Publication freezes the publisher's DELEGABLE permissions at publish
+	// time. It is covered by the Ed25519 signature. Runs execute with
+	// Publication.Perms ∩ the publisher's CURRENT permissions, never as the
+	// person or webhook that started them (confused-deputy protection).
+	Publication *Publication `json:"publication,omitempty"`
+	CreatedAt   time.Time    `json:"createdAt"`
+	UpdatedAt   time.Time    `json:"updatedAt"`
 }
 
 // RunStatus is the lifecycle state of a run or step.
@@ -125,6 +130,9 @@ type Run struct {
 	CreatedAt time.Time                  `json:"createdAt"`
 	UpdatedAt time.Time                  `json:"updatedAt"`
 	Meta      map[string]json.RawMessage `json:"meta,omitempty"`
+	// Seal is an HMAC over the run state with a key the database never sees
+	// (SB-P1). A DB writer who edits steps/status breaks the seal.
+	Seal string `json:"seal,omitempty"`
 }
 
 // StepState is the persisted state of one node within a run.
@@ -171,6 +179,7 @@ type Approval struct {
 	Comment   string         `json:"comment,omitempty"`
 	CreatedAt time.Time      `json:"createdAt"`
 	DecidedAt *time.Time     `json:"decidedAt,omitempty"`
+	Seal      string         `json:"seal,omitempty"` // HMAC over the row (SB-P1)
 }
 
 // Provider is an AI provider configuration. The API key is only ever
@@ -247,4 +256,12 @@ type RefreshToken struct {
 	RevokedAt  *time.Time
 	ReplacedBy string
 	AuthTime   time.Time // last password proof in this family (step-up freshness)
+}
+
+// Publication is the signed run identity of a published workflow.
+type Publication struct {
+	By        string    `json:"by"`    // user id of the publisher
+	Perms     []string  `json:"perms"` // sorted delegable permissions
+	At        time.Time `json:"at"`
+	ExpiresAt time.Time `json:"expiresAt"`
 }
