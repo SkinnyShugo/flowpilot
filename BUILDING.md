@@ -76,7 +76,26 @@ every secret value afterwards.
 Migrations are embedded (`backend/internal/store/migrations`, applied in order
 at startup): `0001_init`, `0002_auth`, `0003_auth_time` (server-side
 `auth_time` per session family), `0004_integrity` (state seals, append-only
-`audit_log`/`run_logs`, immutable decided approvals).
+`audit_log`/`run_logs`, immutable decided approvals), `0005_mfa_oidc` (MFA
+columns, `user_identities`).
+
+### Live suites (gated; `make test-live`)
+
+Each suite **skips** unless its variables are set. Secrets are passed as
+**file paths**, never values. Use throwaway resources.
+
+| Suite | Variables | Minimal scopes |
+|---|---|---|
+| GitHub (`backend/internal/gitops/live_test.go`): clone, push `fix/live-*`, open/read PR + checks, close PR, delete branch | `FLOWPILOT_LIVE_GITHUB_REPO=owner/throwaway-repo`, optional `FLOWPILOT_LIVE_GITHUB_BASE` (default `main`); **preferred** GitHub App: `FLOWPILOT_LIVE_GITHUB_APP_ID`, `FLOWPILOT_LIVE_GITHUB_INSTALLATION_ID`, `FLOWPILOT_LIVE_GITHUB_PRIVATE_KEY_FILE`; or `FLOWPILOT_LIVE_GITHUB_TOKEN_FILE` (fine-grained PAT) | App/PAT on **that repo only**: Contents read/write, Pull requests read/write, Checks read, Commit statuses read, Metadata read. No Workflows, Administration or org permissions |
+| Sentry (`backend/internal/sentry/live_test.go`): issue + latest event (EU), redaction of the real event, webhook signature path | `FLOWPILOT_LIVE_SENTRY_BASE_URL` (default `https://de.sentry.io`), `FLOWPILOT_LIVE_SENTRY_ORG`, `FLOWPILOT_LIVE_SENTRY_PROJECT`, `FLOWPILOT_LIVE_SENTRY_TOKEN_FILE`, optional `FLOWPILOT_LIVE_SENTRY_CLIENT_SECRET_FILE`, `FLOWPILOT_LIVE_SENTRY_ISSUE_ID` | Internal integration token: `event:read`, `project:read` (no write scopes). Sentry cannot deliver webhooks to a local box; use "Send test webhook" against a reachable deployment for delivery |
+| LLM (`ai-workers/tests/test_live_llm.py`): one completion, max 16 tokens, redacted prompt | `FLOWPILOT_LIVE_LLM_KIND` (`openai_compatible`, `anthropic`, `gemini`, `ollama`, `local`), `FLOWPILOT_LIVE_LLM_MODEL` (a cheap model), `FLOWPILOT_LIVE_LLM_API_KEY_FILE`, optional `FLOWPILOT_LIVE_LLM_BASE_URL` | Inference only (e.g. an OpenAI project key restricted to model requests); set a low spend limit |
+| Vault Transit (`internal/kms`, `internal/keymgmt`) | `FLOWPILOT_TEST_VAULT_ADDR`, `FLOWPILOT_TEST_VAULT_TOKEN_FILE` | dev server, or a token allowed `transit/*` on throwaway keys |
+| AWS KMS via LocalStack | `FLOWPILOT_TEST_AWS_ENDPOINT=http://127.0.0.1:4566` | LocalStack only (KEK; LocalStack has no Ed25519 keys) |
+
+Live SSO/MFA E2E: `docker compose --profile sso up -d keycloak` (or the
+same image standalone), then configure the provider as in
+[lesson 24](docs/learn/24-oidc-sso.md). The admin account must enroll TOTP on
+first login (`FLOWPILOT_MFA_REQUIRED_ROLES` defaults to `admin`).
 
 ### Docker / Compose
 
@@ -152,7 +171,10 @@ shown inline on the offending node. Publishing needs `workflows:publish`.
 |---|---|---|
 | Provider API keys, sealed job payloads/results | AES-256-GCM, 96-bit random nonce | Envelope `fpenc:v1`, key id for rotation, AAD binds context (`provider:<id>`, `job:<id>`, `result:<id>`) |
 | Workflow integrity | Ed25519 over canonical JSON | Signed on save/publish, verified before every run/resume |
-| Job messages | HMAC-SHA256 over `fp-job:v1\n<ts>\n<nonce>\n<payload>` | ±5 min window, nonce stored in Redis (replay) |
+| Job messages | **Ed25519** over `fp-job:v2\n<ts>\n<exp>\n<nonce>\n<kid>\n<hex(sha256(payload))>` (default; HMAC v1 only for legacy workers, refused in production) | exp ≤ 15 min, nonce stored in Redis (replay); workers hold public keys only |
+| Key providers | local (dev only), **Vault Transit**, **AWS KMS** for the KEK and the Ed25519 signer | `FLOWPILOT_KMS_PROVIDER`, `FLOWPILOT_SIGNING_PROVIDER`; production refuses `local` (fail closed); `fpctl rewrap` / Key management page after rotation ([lesson 21](docs/learn/21-kms.md)) |
+| TOTP secrets / recovery codes | AES-256-GCM envelope (AAD `mfa:<user>`) / Argon2id | [lesson 23](docs/learn/23-mfa-totp.md) |
+| OIDC flow cookie | AES-256-GCM, key derived from the JWT secret (label `oidc-cookie`) | 10 min, HttpOnly, Secure, SameSite=Lax, path `/api/v1/auth/oidc` |
 | Passwords | Argon2id (m=64 MiB, t=3, p=2), PHC string | Dummy verification for unknown users (timing) |
 | Access tokens | HS256 JWT, `alg` pinned, iss/aud/exp checked | 10 min TTL; user/session state re-checked per request |
 | Refresh tokens | 256-bit random, SHA-256 stored | Rotated on every use, reuse revokes the family |
@@ -207,8 +229,19 @@ workflow_editor 2 < approver 3 < admin 4. The Sentry module's
   may edit/publish/delete a workflow; only the initiator (or admin) may cancel a run.
 - **Workers** (§7a) verify API-signed jobs and sign results with their own
   scoped key; jobs carry the initiating actor (`user:<id>` / `system:<component>`) for audit.
-- **OIDC**: `auth.IdentityProvider` is a placeholder interface (code flow + PKCE,
-  JWKS validation, explicit group→role mapping). Not implemented.
+- **MFA (TOTP)**: when enrolled, login returns `{mfaRequired, mfaToken}` (5 min,
+  single use) and `POST /api/v1/auth/mfa {mfaToken, code|recoveryCode}` issues
+  the session. Enrollment: `POST /api/v1/auth/mfa/enroll` (fresh session) →
+  `/activate {code}` → 10 recovery codes shown once. Roles in
+  `FLOWPILOT_MFA_REQUIRED_ROLES` (default `admin`) get no permissions until
+  enrolled. Production approvals need an enrolled approver and the code on
+  re-auth. Admins reset another user's MFA with `PATCH /api/v1/users/{id}
+  {"resetMfa":true}`. 5 bad codes → 15 min lock. See lesson 23.
+- **SSO (OIDC)**: `FLOWPILOT_OIDC_PROVIDERS` (JSON) + `FLOWPILOT_PUBLIC_URL`;
+  `GET /api/v1/auth/providers`, `GET /api/v1/auth/oidc/{id}/start`,
+  `GET /api/v1/auth/oidc/{id}/callback`. Authorization code + PKCE, state, nonce,
+  JWKS rotation; JIT users get `viewer` + mapped roles; MFA still applies.
+  `FLOWPILOT_PASSWORD_LOGIN=false` makes it SSO-only. See lesson 24.
 - The UI hides actions you lack permission for. **This is UX only**; the server
   enforces everything.
 
@@ -292,8 +325,29 @@ fix branches `fix/sentry-*` only, production promotion is a human approval.
 
 ## 11. Production checklist (not yet sufficient)
 
-`FLOWPILOT_ENV=production`, TLS in front of the web/API, `SANDBOX_MODE=docker`,
+`FLOWPILOT_ENV=production` (which refuses local keys, HMAC jobs, http OIDC
+issuers and disabling MFA for production approvals), `FLOWPILOT_KMS_PROVIDER` /
+`FLOWPILOT_SIGNING_PROVIDER` = `vault` or `awskms` with a Vault token / IAM role
+scoped to encrypt/decrypt/sign on those keys only, admins enrolled in MFA (or SSO
++ MFA), TLS in front of the web/API, `SANDBOX_MODE=docker`,
 GitHub App (not a PAT) limited to `contents:write` on `fix/sentry-*` via branch
 rulesets and no `workflows` permission, branch protection on `main`/`staging`,
 Redis password + TLS, Postgres TLS, backups, secret files mounted read-only,
 log shipping. Then work through the open items in SECURITY.md.
+
+### TLS (not included in Compose)
+
+The Compose stack binds to `127.0.0.1` over plain HTTP. In production put a
+TLS-terminating reverse proxy in front of `web` (which proxies `/api` to the
+API), for example Caddy with automatic certificates:
+
+```
+flowpilot.example.com {
+    reverse_proxy 127.0.0.1:3000
+    header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+}
+```
+
+Set `FLOWPILOT_PUBLIC_URL=https://flowpilot.example.com` (OIDC callbacks and
+cookie origin) and keep the API itself unexposed. Use TLS for Postgres
+(`sslmode=verify-full`) and Redis (`rediss://`) when they are not on the same host.

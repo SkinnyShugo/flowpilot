@@ -28,12 +28,19 @@ promotion is always a human decision.
   signature is verified before every run and resume. Tampered rows do not run.
 - **Any AI provider**: provider plugins (OpenAI-compatible, Anthropic, Gemini,
   Ollama/local) with API keys sealed with AES-256-GCM (envelope + key rotation).
-- **Queue with integrity**: Redis Streams jobs/results are HMAC-SHA256 signed with
-  timestamp + nonce (replay protection); event-bearing payloads are encrypted.
+- **Queue with integrity**: Redis Streams jobs are **Ed25519-signed** by the API
+  (workers hold public keys only; expiry + nonce stop replay), results are
+  HMAC-signed with per-worker keys, and event-bearing payloads are encrypted.
+- **Key management**: the envelope KEK and the signing key can live in
+  **HashiCorp Vault Transit** or **AWS KMS**; local keys are for development only
+  and refused in production. Re-wrap after rotation from the UI or `fpctl rewrap`.
+- **SSO + MFA**: OpenID Connect (Google, Microsoft Entra ID, Keycloak, any OIDC
+  provider) with PKCE, JIT provisioning and group → role mapping; TOTP MFA with
+  recovery codes, required for admins and production approvals by default.
 - **AuthN/AuthZ**: Argon2id passwords, 10-minute JWT access tokens (memory only in
   the browser), rotating refresh tokens in HttpOnly/Secure/SameSite=Strict cookies
   with reuse detection, CSRF protection, login rate-limit + lockout, DB-backed RBAC
-  (Admin, Workflow Editor, Developer, Approver, Viewer), owner checks, separation of
+  (Admin, Workflow Editor, Developer, Approver, Operator, Viewer), owner checks, separation of
   duties on approvals, full audit log.
 - **Sentry autofix**: detect → hunt → scope → plan → fix → test (sandboxed) → PR →
   staging merge (policy) → re-test → notify → *human* production gate bound to the
@@ -87,8 +94,12 @@ the If/Else engine, TensorFlow, auth, and the Sentry pipeline.
 | ![](docs/screenshots/builder.png) | ![](docs/screenshots/runs.png) | ![](docs/screenshots/approvals.png) |
 | **Providers** | **Coding** | **Log grid** |
 | ![](docs/screenshots/providers.png) | ![](docs/screenshots/coding.png) | ![](docs/screenshots/log-grid.png) |
+| **SSO sign-in** | **Keycloak (IdP)** | **Signed in via SSO** |
+| ![](docs/screenshots/sso-login.png) | ![](docs/screenshots/keycloak-login.png) | ![](docs/screenshots/sso-dashboard.png) |
+| **MFA enrollment** | **MFA challenge** | **Key management (Vault)** |
+| ![](docs/screenshots/mfa-enroll.png) | ![](docs/screenshots/mfa-challenge.png) | ![](docs/screenshots/kms-settings.png) |
 
-(Captured 2026-12-08 with headless Chrome against a local Postgres + Redis + worker stack, signed in as the bootstrap admin; example data only.)
+(Captured 2026-12-08 with headless Chrome against a local Postgres + Redis + worker stack, Vault Transit and Keycloak 26.4; example data and throwaway test users only — the enrollment screenshot shows a never-activated secret of a since-disabled test account.)
 
 ## Repository layout
 
