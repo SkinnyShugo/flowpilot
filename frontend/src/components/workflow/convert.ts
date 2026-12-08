@@ -19,6 +19,7 @@ export function toFlow(def: Definition, statuses: Record<string, string> = {}): 
       target: e.to,
       sourceHandle: e.branch ?? null,
       label: e.branch,
+      data: e.sourcePort || e.targetPort ? { sourcePort: e.sourcePort, targetPort: e.targetPort } : undefined,
       ...EDGE_STYLE,
       animated: statuses[e.from] === 'running' || EDGE_STYLE.animated,
     })),
@@ -30,7 +31,14 @@ export function fromFlow(nodes: FPNode[], edges: Edge[]): Definition {
     nodes: nodes.map((n) => ({ ...n.data.node, id: n.id, position: { x: Math.round(n.position.x), y: Math.round(n.position.y) } })),
     edges: edges.map((e) => {
       const branch = e.sourceHandle === 'true' || e.sourceHandle === 'false' ? e.sourceHandle : undefined
-      return branch ? { from: e.source, to: e.target, branch } : { from: e.source, to: e.target }
+      const ports = (e.data ?? {}) as { sourcePort?: string; targetPort?: string }
+      return {
+        from: e.source,
+        to: e.target,
+        ...(branch ? { branch } : {}),
+        ...(ports.sourcePort ? { sourcePort: ports.sourcePort } : {}),
+        ...(ports.targetPort ? { targetPort: ports.targetPort } : {}),
+      }
     }),
   }
 }

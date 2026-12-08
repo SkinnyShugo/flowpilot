@@ -9,7 +9,7 @@ export interface FlowNode {
   config?: Record<string, unknown>
   position: { x: number; y: number }
 }
-export interface FlowEdge { from: string; to: string; branch?: 'true' | 'false' }
+export interface FlowEdge { from: string; to: string; branch?: 'true' | 'false'; sourcePort?: string; targetPort?: string }
 export interface Definition { nodes: FlowNode[]; edges: FlowEdge[] }
 
 export interface Workflow {

@@ -144,3 +144,18 @@ describe('Workflow builder', () => {
     expect(screen.queryByRole('button', { name: /publish/i })).toBeNull()
   })
 })
+
+describe('edge ports', () => {
+  it('round-trips optional sourcePort/targetPort', async () => {
+    const { toFlow, fromFlow } = await import('@/components/workflow/convert')
+    const def = {
+      nodes: [
+        { id: 't', type: 'trigger' as const, name: 'T', position: { x: 0, y: 0 } },
+        { id: 'a', type: 'action' as const, name: 'A', position: { x: 1, y: 1 } },
+      ],
+      edges: [{ from: 't', to: 'a', sourcePort: 'pass', targetPort: 'tests' }],
+    }
+    const f = toFlow(def)
+    expect(fromFlow(f.nodes, f.edges).edges).toEqual(def.edges)
+  })
+})

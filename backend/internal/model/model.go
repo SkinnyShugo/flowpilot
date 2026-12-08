@@ -58,6 +58,9 @@ type Edge struct {
 	From   string `json:"from" yaml:"from"`
 	To     string `json:"to" yaml:"to"`
 	Branch string `json:"branch,omitempty" yaml:"branch,omitempty"`
+	// Optional typed ports (additive; used by graph converters and the UI).
+	SourcePort string `json:"sourcePort,omitempty" yaml:"sourcePort,omitempty"`
+	TargetPort string `json:"targetPort,omitempty" yaml:"targetPort,omitempty"`
 }
 
 // Definition is the serialisable DAG (JSON or YAML).
