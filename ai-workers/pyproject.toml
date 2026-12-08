@@ -15,6 +15,8 @@ dependencies = [
   "cryptography>=43",
   "redis>=5",
   "pydantic>=2.7",
+  # Security floors for transitive deps (Trivy 2026-12-08: CVE-2026-97687/97689).
+  "urllib3>=2.8.0",
 ]
 
 [project.optional-dependencies]

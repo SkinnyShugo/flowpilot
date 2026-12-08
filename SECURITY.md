@@ -2,6 +2,33 @@
 
 **Production status: NOT PRODUCTION READY**
 
+## 0. Readiness and gap table (updated 2026-12-08, hardening round)
+
+Confidence classes: **live** = exercised against the real service/server on
+this box; **integration** = real dependency in a container (Postgres, Redis,
+Vault, LocalStack, Keycloak); **mock** = fakes only; **prepared** = gated test
+written, never run (needs credentials); **absent** = no evidence.
+
+| Gap (from the previous assessment) | Status | Evidence | Confidence |
+|---|---|---|---|
+| SSO | **Implemented**: OIDC auth code + PKCE S256, state, nonce, `iss`/`aud`/`exp`, RS/ES/PS algs only, JWKS cache + rotation; Google/Entra/Keycloak/generic via `FLOWPILOT_OIDC_PROVIDERS`; JIT (`viewer` + group→role mapping, optional sync); link by verified email only; password login can be disabled | `oidc_test.go` (mock IdP, attack cases, rotation); `e2e_sso.py` **22/22 against Keycloak 26.4** | integration (Keycloak). Google/Entra: **mock only** (presets, not tested against the real IdPs) |
+| MFA | **Implemented**: TOTP (RFC 6238) with envelope-encrypted secrets, 10 Argon2id recovery codes, atomic replay block, atomic lockout (5 → 15 min), required for `admin` by default (no permissions until enrolled), required for production approvals and step-up; admin reset; all events audited | `mfa_test.go`, `totp_test.go` (RFC vectors), store contract on Postgres; `e2e_mfa.py` **28/28** live | integration. WebAuthn: **design note only** (lesson 23) |
+| Keys in a KMS | **Implemented**: KEK and Ed25519 signing via Vault Transit or AWS KMS; `local` refused in production (fail closed); re-wrap API/CLI after rotation | `TestLiveVaultTransit`, `TestLiveRewrapLocalToVault` (Vault 1.21), `TestLiveLocalStackKMS` (KEK), `e2e_kms.py` 11/11 | integration (Vault, LocalStack KEK). **AWS Ed25519 signing: mock only** (LocalStack lacks ECC_NIST_EDWARDS25519) |
+| Job forgery by a worker (FP-P4 residual) | **Resolved**: jobs Ed25519-signed (nonce + expiry, ≤15 min), workers hold public keys only; separate `worker.env` | `jobsign_test.go`, `redis_ed25519_test.go`, Go↔Python vector, e2e "worker rejects forged job" | integration (Redis) |
+| Live GitHub tests (FP-P2) | **Prepared**: branch + PR on a throwaway repo, cleanup | `gitops/live_test.go` (skips without env) | prepared |
+| Live Sentry tests | **Prepared**: EU issue fetch, redaction of a real event, webhook signature path | `sentry/live_test.go` | prepared |
+| Live LLM test | **Prepared**: one 16-token call with a redacted prompt | `tests/test_live_llm.py` | prepared |
+| CI | **Off**: the workflow is in `ci/` and must be moved to `.github/workflows` by a maintainer (the automation token lacks that permission) | – | absent |
+| Image scanning | **Done once, not in CI** (Trivy, HIGH/CRITICAL with fixes) | api 0, web 0, worker 1 unattributed (see §6) | integration (point in time) |
+| TLS | Not provided in Compose; production must terminate TLS in front of `web` (BUILDING.md §11) | – | absent |
+| Distributed rate limits (FP-P5) | **Open**: per-instance limiter | – | absent |
+
+Why still not production ready: CI is off, the live GitHub/Sentry/LLM suites
+have never run, Google/Entra and AWS Ed25519 signing are untested against the
+real services, there is no TLS example, rate limits are per instance, the
+sandbox (FP-P1) is Docker-only, and there has been no external review or
+penetration test.
+
 Assessment date: 2026-12-08. Scope: this repository at the commit that contains
 this file (backend Go API/engine, Python AI workers, React UI, Docker Compose,
 CI), including the hardened Sentry autofix module merged into it.
@@ -93,6 +120,10 @@ INFORMATIONAL.
 | FP-13 | Go toolchain go1.27.3 affected by **GO-2026-6859** (`net/http`), reachable from our code | Medium | CONFIRMED (govulncheck) | Pinned `toolchain go1.27.4`, Docker `golang:1.27.4-alpine`; govulncheck now clean | govulncheck in CI |
 | FP-14 | `dompurify` ≤ 3.4.18 (via `monaco-editor`) — GHSA-qm7q-q8h9-jg8q, GHSA-hrxw-jjj6-2g2j | High (advisory) | CONFIRMED (npm audit) | `overrides: dompurify ^3.5.1`; npm audit clean | npm audit in CI |
 | FP-15 | `pip` 25.1.1 in the worker venv/image had 7 advisories | Low (build tool only) | CONFIRMED (pip-audit) | `pip install --upgrade pip` in the image; pip-audit clean | pip-audit |
+| FP-16 | MFA: after a failed attempt, a successful recovery-code login reset the failure counter by writing the stale user row back, **restoring the consumed recovery code** (reusable) | High | CONFIRMED (live E2E) | Counter-only atomic writes (`RecordMFAFailure`, `ResetMFAFailures`) | regression in `TestSecMFAEnrollLoginReplayAndRecovery`, `e2e_mfa.py` |
+| FP-17 | MFA failure counter was read-modify-write: parallel guesses could lose updates and exceed the lockout limit | Medium | CONFIRMED (code) | Single-statement SQL increment + lock | `TestSecMFALockoutParallel`, store contract (Postgres) |
+| FP-18 | OIDC `roleMapping` was silently ignored when `groupsClaim` was unset (everyone got the default role; found against Keycloak) | Low | CONFIRMED (live E2E) | `groups` default for keycloak/entra; mapping without a claim is a startup error | `TestOIDCConfigValidation`, `e2e_sso.py` |
+| FP-19 | GitHub refresh tokens (`ghr_`) were not redacted before LLM calls (Go + Python) | Low | CONFIRMED (test) | Added to both redactors | `TestRedactGitHubTokenFamilies` |
 
 ### 3.2 Hardened Sentry module findings (merged)
 
@@ -125,15 +156,15 @@ the control exists in FlowPilot after the merge.
 | ID | Finding | Severity | Class | Recommendation |
 |---|---|---|---|---|
 | FP-P1 | Sandbox isolation of AI-modified code is only as strong as Docker (`--network none`, no secrets). Untested against container escapes; `SANDBOX_MODE=local` is unsafe | High | LIKELY | gVisor/Firecracker, seccomp, resource limits; never `local` in production |
-| FP-P2 | GitHub App flow, branch rulesets, staging merge and PR creation not exercised against live GitHub | High | CONFIRMED (absent evidence) | Integration test against a scratch repo |
+| FP-P2 | GitHub App flow, branch rulesets, staging merge and PR creation not exercised against live GitHub. **Gated suite now exists** (`gitops/live_test.go`: clone, `fix/*` push, PR open/read/checks, cleanup) but has **not been run** | High | CONFIRMED (absent evidence) | Run `make test-live` with a throwaway repo (BUILDING.md §3) |
 | FP-P3 | Residual prompt injection: a plausible wrong fix inside allowed files passes validators | Medium | INFORMATIONAL | Human code review is the control; keep production promotion human |
-| FP-P4 | ~~Workers share one HMAC key~~ **Mitigated 2026-12-08**: each worker signs results with its own derived key (`fpctl worker-key`), bound to one tenant and a job-type allow-list; jobs go to `flowpilot:jobs:<tenant>`; `FLOWPILOT_WORKERS` is required in production. **Residual:** jobs are still signed with the shared job key and workers currently receive the same `.env` (master keys) in Compose, so a compromised worker host can still forge *jobs*; data model is single-tenant | Medium → Low | MITIGATED | Give workers only their worker key + a verify-only job key (Ed25519 job signatures), per-tenant sealing keys, mTLS to Redis |
+| FP-P4 | ~~Workers share one HMAC key~~ **Mitigated 2026-12-08**; **job-forgery residual resolved** later the same day: jobs are Ed25519-signed (`FLOWPILOT_JOB_SIGNING=ed25519`, required in production) and Compose workers read only `worker.env`. Original text:: each worker signs results with its own derived key (`fpctl worker-key`), bound to one tenant and a job-type allow-list; jobs go to `flowpilot:jobs:<tenant>`; `FLOWPILOT_WORKERS` is required in production. **Residual:** jobs are still signed with the shared job key and workers currently receive the same `.env` (master keys) in Compose, so a compromised worker host can still forge *jobs*; data model is single-tenant | Medium → Low | MITIGATED | Give workers only their worker key + a verify-only job key (Ed25519 job signatures), per-tenant sealing keys, mTLS to Redis |
 | FP-P5 | Login limiter and lockout are per API instance (in memory) and lockout enables targeted account DoS | Medium | POTENTIAL | Redis-backed limiter, CAPTCHA/backoff, admin unlock (exists) |
 | FP-P6 | JWT secret shared with CSRF derivation; no key rotation for JWT/CSRF | Low | INFORMATIONAL | Separate keys + `kid` rotation, or EdDSA |
-| FP-P7 | OIDC/SSO and MFA not implemented | Medium | CONFIRMED (absent) | Implement `IdentityProvider`, WebAuthn/TOTP |
+| FP-P7 | ~~OIDC/SSO and MFA not implemented~~ **Resolved 2026-12-08** (§0). Residual: TOTP is phishable in real time (no WebAuthn yet); SSO tested against Keycloak only; with password login disabled an SSO admin must exist | Medium → Low | MITIGATED | WebAuthn for admins; test Google/Entra tenants |
 | FP-P8 | Webhook timestamp is not covered by Sentry's HMAC; replay after the dedup TTL (24 h) is possible within the timestamp window only if headers are forged | Low | INFORMATIONAL | Keep the 10-min window + Request-ID dedup |
 | FP-P9 | ~~`config.Config` lacked redacting `String`/`LogValue`~~ **Fixed** (e5ae42a) | Low | RESOLVED | `TestSecConfigNeverLeaksSecrets` |
-| FP-P10 | Docker/Compose: **built and run 2026-12-08** (Docker 26.1.5, Compose 2.26.1): all three images build; `docker compose up` reaches healthy api/web/worker/postgres/redis; login through nginx, provider test round-trip through the scoped worker. Found + fixed: API hung silently on an unreachable Postgres (now 30 s bounded retry), `.env.example` pointed `GITHUB_APP_PRIVATE_KEY_FILE` at a missing file. **Still open:** no TLS termination example, images not scanned (Trivy/Grype), no CI image build | Medium | PARTIAL | Add a TLS reverse proxy example, image scanning and a CI build |
+| FP-P10 | *(Update, hardening round: images scanned with Trivy and patched — §6; TLS proxy example in BUILDING.md §11; still no CI image build/scan.)* Docker/Compose: **built and run 2026-12-08** (Docker 26.1.5, Compose 2.26.1): all three images build; `docker compose up` reaches healthy api/web/worker/postgres/redis; login through nginx, provider test round-trip through the scoped worker. Found + fixed: API hung silently on an unreachable Postgres (now 30 s bounded retry), `.env.example` pointed `GITHUB_APP_PRIVATE_KEY_FILE` at a missing file. **Still open:** no TLS termination example, images not scanned (Trivy/Grype), no CI image build | Medium | PARTIAL | Add a TLS reverse proxy example, image scanning and a CI build |
 | FP-P11 | TensorFlow model loading (`FLOWPILOT_SEVERITY_MODEL`) trusts the file (Keras deserialization) | Low | POTENTIAL | Load only operator-controlled models; `safe_mode=True` |
 | FP-P12 | CSP for the SPA allows `'unsafe-inline'` styles (Monaco/Tailwind runtime) | Low | INFORMATIONAL | Nonce-based styles when feasible |
 | FP-P13 | SQL injection in store | – | NOT REPRODUCED | All queries parameterised (pgx); not fuzzed |
@@ -155,9 +186,9 @@ no parallel stack was imported.
 | SB-03 | Shared worker token could lease any tenant's jobs | **RESOLVED (Redis).** Scoped worker identities + per-tenant streams. FlowPilot's queue is Redis Streams, so the module's Postgres `LeaseForTenant` predicate is **N/A**; the equivalent isolation is tested against real Redis | `TestRedisPerTenantStreams`, `TestRedisScopedResults`, `TestRedisLegacySharedKey`, `test_worker_scope.py` |
 | SB-P1 | Run/approval state integrity | **RESOLVED.** Runs and approvals carry an HMAC seal (key derived from the signing key, never in the DB) verified on Execute/Decide/Cancel/Requeue; Postgres triggers make `audit_log`/`run_logs` append-only and decided approvals immutable | `TestSealedStateTamperingIsRefused`, `TestSealedStateLegitFlowWorks`, `TestPostgresAppendOnlyAndSeals` (real Postgres) |
 | SB-P2 | Executor not wired to real handlers / Guard unset | **PARTIAL.** There is one engine; the Sentry template uses the real handlers with Validate Plan + Diff Guard nodes; typed trust (`FromUses`, `AncestorFromUses`) instead of node ids; `EnforceRunIdentity` on. Not run end-to-end against a live repo (FP-P2) | `TestFromUsesIgnoresImpersonatingIDs`, `TestTestsRequireDiffGuardAndFixRequiresValidatedPlan` |
-| SB-P3 | Signing key single in-process seed | **OPEN.** Keys are env/file only (never in the DB, never logged); runtime invariants still apply to a forged-but-signed graph. KMS/HSM signing not implemented | `TestUnsafeStoredGraphNeverExecutes` |
+| SB-P3 | Signing key single in-process seed | **RESOLVED (Vault/AWS).** `FLOWPILOT_SIGNING_PROVIDER=vault\|awskms` signs workflows and jobs in the KMS; `local` refused in production. Residuals: the state-seal key is still local (`FLOWPILOT_STATE_SEAL_KEY`), the Vault signer needs a restart after key rotation, one KMS call per AWS job signature | `TestLiveVaultTransit`, `kms_test.go` (fake AWS), `e2e_kms.py` |
 | SB-P4 | In-memory reference stores | **RESOLVED for stores/audit** (Postgres, contract-tested memory vs Postgres; append-only audit). Audit chain is not externally anchored | `conformance_test.go`, `TestPostgresAppendOnlyAndSeals` |
-| SB-P5 | OIDC stub; step-up only as good as `auth_time` | **OPEN** for OIDC/MFA. `auth_time` is server-authoritative (stored per session family, carried across refresh, bumped only by password re-auth) | `TestSecTenantClaimAndAuthTimeAcrossRefresh` |
+| SB-P5 | OIDC stub; step-up only as good as `auth_time` | **RESOLVED**: OIDC implemented; step-up needs the TOTP code when enrolled (SSO-only users: code alone). `auth_time` is server-authoritative (stored per session family, carried across refresh, bumped only by password re-auth) | `TestSecTenantClaimAndAuthTimeAcrossRefresh` |
 | SB-P6 | No rate limiting per identity | **PARTIAL.** Global + login rate limits and lockout exist (per instance, FP-P5); no per-identity budget on approvals/publish | `TestRateLimit`, `TestSecLoginRateLimit` |
 | SB-P7 | Token decoded into a Go string | **OPEN / accepted** (Low). Bodies never logged; TLS required in production | – |
 | SB-P8 | SoD trusts host-supplied facts | **RESOLVED.** `gitops.PRFactsSource` fetches PR author, commit emails and head SHA live; no VCS configured → 503 (fail closed); committer → 403; moved head → 409 | `TestSecPRBoundApprovalUsesLiveVCSFacts` |
@@ -194,7 +225,16 @@ See BUILDING.md §7 for the mechanics. Threat-specific notes:
 - **Approvals**: human principal + `approvals:decide`, initiator ≠ approver,
   one-time decision, bound to the commit SHA under review, audited.
 - **Step-up**: production approvals need a session authenticated within
-  `FreshSession` (10 min); the SPA prompts for the password (`/auth/reauth`).
+  `FreshSession` (10 min); the SPA prompts for the password and, when
+  enrolled, the TOTP code (`/auth/reauth`). Production approvals require an
+  MFA-enrolled approver (`FLOWPILOT_MFA_PROD_APPROVALS`, cannot be disabled in production).
+- **MFA**: TOTP secrets envelope-encrypted with AAD = user id; recovery codes
+  Argon2id; replay and lockout enforced atomically in the database; roles in
+  `FLOWPILOT_MFA_REQUIRED_ROLES` (default `admin`) get no permissions until enrolled.
+- **SSO**: identities keyed by `(issuer, sub)`; email linking only when
+  opted in **and** `email_verified`; JIT users get `viewer` plus mapped roles;
+  the callback never puts tokens in URLs; flow state is an AES-GCM sealed,
+  10-minute, path-scoped cookie.
 - **Keys out of the DB**: JWT/CSRF secret, signing seed, state-seal key, job
   HMAC key and master KEKs come only from env/`*_FILE`; the DB stores only
   sealed provider keys and HMAC seals.
@@ -218,7 +258,21 @@ unchanged) records the decision. Any actual promotion is performed by that
 human outside FlowPilot, under their own identity — FlowPilot never acts with
 the approver's credentials.
 
-## 6. Tool results (2026-12-08, re-run at commit 7ace74f+)
+## 6. Tool results (2026-12-08, hardening round — see the table below the previous results)
+
+| Tool (hardening round) | Result |
+|---|---|
+| `go test -race ./...` (real Postgres 17 + Redis, Vault, LocalStack) | 136 top-level tests (160 incl. subtests) pass, 0 fail, 3 skip: `TestLiveGitHubBranchAndPR`, `TestLiveSentryIssueFetchRedactAndWebhook` (no credentials), `TestLiveLocalStackKMS` (KEK part passes, then skips: LocalStack has no Ed25519 keys) |
+| live KMS (`FLOWPILOT_TEST_VAULT_ADDR`, `FLOWPILOT_TEST_AWS_ENDPOINT`) | `TestLiveVaultTransit`, `TestLiveRewrapLocalToVault` pass against Vault 1.21 (wrap, sign, rotate, re-wrap); LocalStack 4 KEK passes |
+| `pytest` | 100 passed, 1 skipped (`test_live_llm.py`, no credentials); includes Vault/LocalStack KEK tests and the Go↔Python Ed25519 job vector |
+| `vitest` / `tsc` / `oxlint` | 39 passed / clean / 0 errors (3 pre-existing warnings) |
+| `govulncheck` / `gosec` | no vulnerabilities / the same 8 triaged issues as below (no new ones) |
+| `bandit` / `pip-audit` / `npm audit` | 1 low (B112, intentional) / no known vulnerabilities / 0 vulnerabilities |
+| `gitleaks git` (full history) + `gitleaks dir` | no leaks found |
+| Trivy (HIGH/CRITICAL, fixed only) | before patching: api 7 HIGH, worker 12 HIGH, web 70 HIGH + 1 CRITICAL (all fixed upstream, in base-image OS packages and vendored Python libs); after `apk upgrade` / `apt-get upgrade` / pip+setuptools upgrade in the Dockerfiles and a `urllib3>=2.8.0` floor: **api 0, web 0, worker 1** (setuptools 70.3.0 reported with no file path while the installed setuptools is 84.2.1 — probably a false positive, NOT verified). Point-in-time: rebuild + rescan regularly |
+| Live E2E (API + scoped worker on PG/Redis, Vault KMS, Keycloak) | `e2e_auth` 26/26 (admin now enrolls TOTP), `e2e_mfa` 28/28, `e2e_sso` 22/22, `e2e_kms` 11/11, `e2e_langchain` 10/10. Found + fixed FP-16 and FP-18 |
+
+### Previous round (commit 7ace74f+)
 
 | Tool | Result |
 |---|---|
@@ -241,6 +295,8 @@ did not build. Now `/secrets/` (repo-root only); a clean clone builds and tests 
 
 ## 7. Not verified
 
-Docker image vulnerability scans and TLS; live Sentry, GitHub and LLM provider calls;
-the TensorFlow code path; browser behaviour of Secure cookies over plain HTTP
-on non-localhost hosts; load/DoS behaviour; the OIDC interface (stub).
+TLS; live Sentry, GitHub and LLM provider calls (suites prepared, not run);
+Google and Entra ID as real IdPs; AWS KMS Ed25519 signing against real AWS;
+WebAuthn (not implemented); the TensorFlow code path; browser behaviour of
+Secure cookies over plain HTTP on non-localhost hosts; load/DoS behaviour;
+CI (workflow not installed).

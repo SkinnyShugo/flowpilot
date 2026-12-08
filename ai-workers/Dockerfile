@@ -7,7 +7,11 @@ ARG EXTRAS=""
 RUN pip install --no-cache-dir --upgrade pip && pip install --no-cache-dir --prefix=/install ".${EXTRAS:+[$EXTRAS]}"
 
 FROM python:3.13-slim
-RUN useradd --uid 10002 --create-home worker
+# Patch the base image (OS packages, pip/setuptools with their vendored libs);
+# Trivy reported fixed HIGHs in libssl, msgpack (vendored) and setuptools.
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/* \
+ && pip install --no-cache-dir --upgrade pip setuptools \
+ && useradd --uid 10002 --create-home worker
 COPY --from=build /install /usr/local
 USER 10002
 ENV PYTHONUNBUFFERED=1
